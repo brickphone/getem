@@ -65,6 +65,7 @@ screenshots/, logs/    evidence and logs (gitignored)
 - Check field names and limits against current docs or a live call before coding. Record the source in `docs/api-checks.md`, or mark the item unverified.
 - Respect rate limits, back off exponentially, and cap the number of attempts.
 - Cache successful responses in `data/raw/{brand_id}/` so reruns make no API calls. Never cache temporary failures.
+- Approved exception for site capture: cache site results and failures once per hostname in `data/raw/_sites/{hostname}.json` (with RDAP/DNS successes in `data/raw/_sites/`) and screenshots in `screenshots/_sites/{hostname}.png`, shared across all brands.
 - One brand failing never stops the run. An invalid Meta token does.
 
 ## Testing
