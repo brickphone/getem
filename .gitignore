@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Raw API data (may include Meta snapshot URLs containing access tokens)
+data/raw/
+
+# Generated artifacts, screenshots, reports, output CSVs, and logs
+screenshots/
+data/reports/
+output/
+data/output/
+logs/
+*.log
+*.csv
+!data/brands.csv
+!tests/fixtures/**/*.csv

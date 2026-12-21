@@ -1,0 +1,422 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseBrandsCsvContent, readBrandsCsv } from "../src/shared/brands.ts";
+import { createLogger, redactSecrets } from "../src/shared/logger.ts";
+import {
+  BRANDS_CSV_COLUMNS,
+  BrandReportSchema,
+  InfringementItemSchema,
+  type InfringementItem,
+} from "../src/shared/schema.ts";
+
+describe("brands.csv reader", () => {
+  test("parses exact fixture, preserves å/ä/ö, page IDs and segment, warns on empty page/dev IDs, skips duplicates and malformed rows", () => {
+    const logged: string[] = [];
+    const logger = createLogger({
+      silent: true,
+      sink: (line) => logged.push(line),
+    });
+
+    const fixturePath = resolve(import.meta.dir, "fixtures/brands-sample.csv");
+    const result = readBrandsCsv(fixturePath, logger);
+
+    expect(result.totalRows).toBe(10);
+    expect(result.brands).toHaveLength(4);
+    expect(result.skipped).toBe(6);
+
+    // 1. DTC brand with Swedish å/ä/ö and multiple semicolon-separated page IDs
+    expect(result.brands[0]).toEqual({
+      brand_id: "ahlens",
+      segment: "dtc",
+      brand_name: "Åhléns",
+      search_terms: ["Åhléns", "Ahlens"],
+      official_domains: ["ahlens.se", "åhlens.se"],
+      official_fb_page_ids: ["111222333", "444555666"],
+      app_store_id: undefined,
+      official_developer_id: undefined,
+    });
+
+    // 2. App brand with digits-only string IDs preserved
+    expect(result.brands[1]).toEqual({
+      brand_id: "lansforsakringar",
+      segment: "app",
+      brand_name: "Länsförsäkringar",
+      search_terms: ["Länsförsäkringar", "LF"],
+      official_domains: ["lansforsakringar.se", "länsförsäkringar.se"],
+      official_fb_page_ids: ["999888777"],
+      app_store_id: "423625202",
+      official_developer_id: "423625205",
+    });
+
+    // 3. DTC brand with empty official_fb_page_ids is kept with warning
+    expect(result.brands[2]).toEqual({
+      brand_id: "oob-se",
+      segment: "dtc",
+      brand_name: "ÖoB, Sverige",
+      search_terms: ["ÖoB", "Överskottsbolaget"],
+      official_domains: ["öob.se"],
+      official_fb_page_ids: [],
+      app_store_id: undefined,
+      official_developer_id: undefined,
+    });
+
+    // 4. App brand with no official_developer_id is kept with warning
+    expect(result.brands[3]).toEqual({
+      brand_id: "app-no-dev",
+      segment: "app",
+      brand_name: "Körkort App",
+      search_terms: ["Körkort", "Körkortsteori"],
+      official_domains: ["korkort.se"],
+      official_fb_page_ids: ["555444333"],
+      app_store_id: "123456789",
+      official_developer_id: undefined,
+    });
+
+    // Warnings for kept rows
+    expect(
+      logged.some(
+        (l) =>
+          l.includes("empty official_fb_page_ids") && l.includes("oob-se"),
+      ),
+    ).toBe(true);
+    expect(
+      logged.some(
+        (l) =>
+          l.includes("no official_developer_id") && l.includes("app-no-dev"),
+      ),
+    ).toBe(true);
+
+    // Duplicate brand_id skipped and logged
+    expect(
+      logged.some(
+        (l) => l.includes("duplicate brand_id") && l.includes("ahlens"),
+      ),
+    ).toBe(true);
+
+    // Malformed rows skipped and logged
+    expect(logged.some((l) => l.includes("bad-segment"))).toBe(true);
+    expect(logged.some((l) => l.includes("ID must contain digits only"))).toBe(
+      true,
+    );
+    expect(
+      logged.some((l) => l.includes("At least one search_term is required")),
+    ).toBe(true);
+    expect(logged.some((l) => l.includes("wrong column count"))).toBe(true);
+    expect(logged.some((l) => l.includes("Unclosed quoted field"))).toBe(true);
+  });
+
+  test("stops with a clear error on unknown column header", () => {
+    const logger = createLogger({ silent: true });
+    const badHeader = [...BRANDS_CSV_COLUMNS, "extra_col"].join(",");
+    const csv = `${badHeader}\nspotify,app,Spotify,Spotify,spotify.com,123,324684580,324684583,oops\n`;
+
+    expect(() => parseBrandsCsvContent(csv, logger, "unknown.csv")).toThrow(
+      /unknown column\(s\): extra_col/i,
+    );
+  });
+
+  test("stops with a clear error on missing column header", () => {
+    const logger = createLogger({ silent: true });
+    const missingHeader = BRANDS_CSV_COLUMNS.filter(
+      (c) => c !== "official_developer_id",
+    ).join(",");
+    const csv = `${missingHeader}\nspotify,app,Spotify,Spotify,spotify.com,123,324684580\n`;
+
+    expect(() => parseBrandsCsvContent(csv, logger, "missing.csv")).toThrow(
+      /missing column\(s\): official_developer_id/i,
+    );
+  });
+
+  test("handles UTF-8 BOM and CRLF line endings with å/ä/ö", () => {
+    const logged: string[] = [];
+    const logger = createLogger({
+      silent: true,
+      sink: (line) => logged.push(line),
+    });
+
+    const header = BRANDS_CSV_COLUMNS.join(",");
+    const csv = `\uFEFF${header}\r\nforening,dtc,Föreningen ÅÄÖ,ÅÄÖ,förening.se,12345,,\r\n`;
+    const result = parseBrandsCsvContent(csv, logger, "bom.csv");
+
+    expect(result.skipped).toBe(0);
+    expect(result.brands).toHaveLength(1);
+    expect(result.brands[0]?.brand_name).toBe("Föreningen ÅÄÖ");
+    expect(result.brands[0]?.official_domains).toEqual(["förening.se"]);
+    expect(result.brands[0]?.official_fb_page_ids).toEqual(["12345"]);
+    expect(logged).toHaveLength(0);
+  });
+});
+
+describe("redacting logger", () => {
+  test("redacts fake tokens in Error messages, URL-encoded access_token%3D and encoded render_ad URLs even when not in .env", () => {
+    const prevEnv = process.env.META_ACCESS_TOKEN;
+    delete process.env.META_ACCESS_TOKEN;
+
+    const fakeNotInEnvToken = "unconfiguredSecretTok98765";
+    const fakeDoubleEncodedToken = "doubleEncSecret43210";
+    const fakeMetaToken = "EAAFakeTokenSecret1234567890abcdef";
+    const rawSnapshotUrl =
+      "https://www.facebook.com/ads/archive/render_ad/?id=987654321&access_token=rawSnapSecret111";
+    const encodedSnapshotUrl = encodeURIComponent(
+      "https://www.facebook.com/ads/archive/render_ad/?id=987654321&access_token=encSnapSecret222",
+    );
+    const encodedApiUrl = `https://proxy.example/fetch?target=https%3A%2F%2Fgraph.facebook.com%2Fv27.0%2Fads_archive%3Faccess_token%3D${fakeNotInEnvToken}%26limit%3D25`;
+    const doubleEncodedApiUrl = `https://proxy.example/fetch?target=https%253A%252F%252Fgraph.facebook.com%252Fv27.0%252Fads_archive%253Faccess_token%253D${fakeDoubleEncodedToken}%2526limit%253D25`;
+
+    const tempDir = mkdtempSync(join(tmpdir(), "getem-logger-test-"));
+    const logFile = join(tempDir, "test.log");
+    const sinkLines: string[] = [];
+
+    try {
+      const logger = createLogger({
+        silent: true,
+        logFile,
+        sink: (line) => sinkLines.push(line),
+      });
+
+      const err = new Error(
+        `API failed: token=${fakeMetaToken} raw=${rawSnapshotUrl} encSnap=${encodedSnapshotUrl} encTok=${encodedApiUrl} dblEnc=${doubleEncodedApiUrl}`,
+      );
+      logger.error("Request failed", { err });
+
+      const fileContents = readFileSync(logFile, "utf8");
+      const combined = `${sinkLines.join("\n")}\n${fileContents}`;
+
+      // None of the tokens or render_ad URLs may ever be written
+      expect(combined).not.toContain(fakeMetaToken);
+      expect(combined).not.toContain(fakeNotInEnvToken);
+      expect(combined).not.toContain(fakeDoubleEncodedToken);
+      expect(combined).not.toContain("rawSnapSecret111");
+      expect(combined).not.toContain("encSnapSecret222");
+      expect(combined).not.toContain("render_ad");
+
+      // Redaction markers should be present and trailing query params preserved
+      expect(combined).toContain("[REDACTED_META_SNAPSHOT_URL]");
+      expect(combined).toContain("[REDACTED_META_TOKEN]");
+      expect(combined).toContain("access_token%3D[REDACTED]%26limit%3D25");
+      expect(combined).toContain(
+        "access_token%253D[REDACTED]%2526limit%253D25",
+      );
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.META_ACCESS_TOKEN;
+      } else {
+        process.env.META_ACCESS_TOKEN = prevEnv;
+      }
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("redacts META_ACCESS_TOKEN env var and URL-encoded variants", () => {
+    const prevEnv = process.env.META_ACCESS_TOKEN;
+    const rawSecret = "tok+with/special=chars999";
+    process.env.META_ACCESS_TOKEN = rawSecret;
+
+    try {
+      const encoded = encodeURIComponent(rawSecret);
+      const output = redactSecrets(
+        `raw=${rawSecret} url=https://example.test/?k=${encoded}`,
+      );
+      expect(output).not.toContain(rawSecret);
+      expect(output).not.toContain(encoded);
+      expect(output).toContain("[REDACTED]");
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.META_ACCESS_TOKEN;
+      } else {
+        process.env.META_ACCESS_TOKEN = prevEnv;
+      }
+    }
+  });
+});
+
+describe("InfringementItem & BrandReport schemas", () => {
+  const baseMetaAd: InfringementItem = {
+    finding_id: "ad_1234567890",
+    type: "meta_ad",
+    brand_id: "ahlens",
+    segment: "dtc",
+    brand_name: "Åhléns",
+    flag_reason: "Unrecognized page_id running brand terms",
+    review_url: "https://www.facebook.com/ads/library/?id=1234567890",
+    detected_at: "2026-12-21T14:00:00.000Z",
+    verdict: "confirmed",
+    ad_id: "1234567890",
+    page_id: "9988776655",
+    severity: "high",
+    page_name: "Fake Åhléns Outlet",
+    eu_total_reach: 1200,
+    landing_url_manual: "https://fake-ahlens.se/deal",
+    url_source: "manual",
+    landing_domain: "fake-ahlens.se",
+    rdap_status: "rdap_unsupported",
+    nameservers: ["ns1.example.se", "ns2.example.se"],
+  };
+
+  test("parses meta_ad and app_store items with exact fields; verdict, segment, page_id survive parsing", () => {
+    const parsedMeta = InfringementItemSchema.parse(baseMetaAd);
+    expect(parsedMeta.type).toBe("meta_ad");
+    if (parsedMeta.type === "meta_ad") {
+      expect(parsedMeta.page_id).toBe("9988776655");
+      expect(parsedMeta.segment).toBe("dtc");
+      expect(parsedMeta.verdict).toBe("confirmed");
+      expect(parsedMeta.se_reach).toBeUndefined();
+      expect(parsedMeta.registrar).toBeUndefined();
+      expect(parsedMeta.domain_age_days).toBeUndefined();
+      expect(parsedMeta.landing_url_manual).toBe("https://fake-ahlens.se/deal");
+    }
+
+    const parsedRejected = InfringementItemSchema.parse({
+      ...baseMetaAd,
+      verdict: "rejected",
+      landing_url_manual: undefined,
+    });
+    expect(parsedRejected.verdict).toBe("rejected");
+
+    const parsedBlank = InfringementItemSchema.parse({
+      ...baseMetaAd,
+      verdict: "",
+      landing_url_manual: "",
+    });
+    expect(parsedBlank.verdict).toBe("");
+    if (parsedBlank.type === "meta_ad") {
+      expect(parsedBlank.landing_url_manual).toBeUndefined();
+    }
+
+    const parsedApp = InfringementItemSchema.parse({
+      finding_id: "app_se_987654321",
+      type: "app_store",
+      brand_id: "lansforsakringar",
+      segment: "app",
+      brand_name: "Länsförsäkringar",
+      flag_reason: "Developer ID mismatch",
+      review_url: "https://apps.apple.com/se/app/id987654321",
+      detected_at: "2026-12-21T14:00:00.000Z",
+      verdict: "confirmed",
+      storefront: "se",
+      app_id: "987654321",
+      app_name: "Länsförsäkringar Clone",
+      developer_id: "11223344",
+      developer_name: "Suspicious Dev AB",
+      rank: 2,
+    });
+    expect(parsedApp.type).toBe("app_store");
+    expect(parsedApp.segment).toBe("app");
+    expect(parsedApp.verdict).toBe("confirmed");
+  });
+
+  test("rejects website type, extra fields, and Meta snapshot URLs", () => {
+    const websiteItem = InfringementItemSchema.safeParse({
+      ...baseMetaAd,
+      type: "website",
+    });
+    expect(websiteItem.success).toBe(false);
+
+    const extraFieldItem = InfringementItemSchema.safeParse({
+      ...baseMetaAd,
+      invented_field: "nope",
+    });
+    expect(extraFieldItem.success).toBe(false);
+
+    const snapshotUrlItem = InfringementItemSchema.safeParse({
+      ...baseMetaAd,
+      review_url:
+        "https://www.facebook.com/ads/archive/render_ad/?id=1234567890&access_token=abc123",
+    });
+    expect(snapshotUrlItem.success).toBe(false);
+  });
+
+  test("BrandReport passes with confirmed findings and valid report_id", () => {
+    const report = BrandReportSchema.parse({
+      report_id: "ahlens-AbCdEfGhIjKlMnOp",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [baseMetaAd],
+    });
+
+    expect(report.report_id).toBe("ahlens-AbCdEfGhIjKlMnOp");
+    expect(report.findings).toHaveLength(1);
+    expect(report.findings[0]?.verdict).toBe("confirmed");
+  });
+
+  test("BrandReport fails on rejected verdict, blank verdict, empty findings, or mismatched brand_id", () => {
+    const withRejected = BrandReportSchema.safeParse({
+      report_id: "ahlens-AbCdEfGhIjKlMnOp",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [{ ...baseMetaAd, verdict: "rejected" }],
+    });
+    expect(withRejected.success).toBe(false);
+
+    const withBlank = BrandReportSchema.safeParse({
+      report_id: "ahlens-AbCdEfGhIjKlMnOp",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [{ ...baseMetaAd, verdict: "" }],
+    });
+    expect(withBlank.success).toBe(false);
+
+    const withEmptyFindings = BrandReportSchema.safeParse({
+      report_id: "ahlens-AbCdEfGhIjKlMnOp",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [],
+    });
+    expect(withEmptyFindings.success).toBe(false);
+
+    const withWrongBrand = BrandReportSchema.safeParse({
+      report_id: "ahlens-AbCdEfGhIjKlMnOp",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [{ ...baseMetaAd, brand_id: "other-brand" }],
+    });
+    expect(withWrongBrand.success).toBe(false);
+  });
+
+  test("BrandReport fails on short or malformed report_id", () => {
+    // Only 15 random chars after hyphen (needs >= 16)
+    const shortSuffix = BrandReportSchema.safeParse({
+      report_id: "ahlens-123456789012345",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [baseMetaAd],
+    });
+    expect(shortSuffix.success).toBe(false);
+
+    // Multi-hyphen brand_id with short suffix after brand_id-
+    const multiHyphenShort = BrandReportSchema.safeParse({
+      report_id: "oob-se-short12345",
+      brand_id: "oob-se",
+      brand_name: "ÖoB",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [{ ...baseMetaAd, brand_id: "oob-se" }],
+    });
+    expect(multiHyphenShort.success).toBe(false);
+
+    // Non-URL-safe characters in suffix
+    const nonUrlSafe = BrandReportSchema.safeParse({
+      report_id: "ahlens-123456789012345!",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T14:30:00.000Z",
+      findings: [baseMetaAd],
+    });
+    expect(nonUrlSafe.success).toBe(false);
+  });
+});

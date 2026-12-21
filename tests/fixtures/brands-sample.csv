@@ -1,0 +1,11 @@
+brand_id,segment,brand_name,search_terms,official_domains,official_fb_page_ids,app_store_id,official_developer_id
+ahlens,dtc,Åhléns,Åhléns;Ahlens,ahlens.se;åhlens.se,111222333;444555666,,
+lansforsakringar,app,Länsförsäkringar,Länsförsäkringar;LF,lansforsakringar.se;länsförsäkringar.se,999888777,423625202,423625205
+oob-se,dtc,"ÖoB, Sverige",ÖoB;Överskottsbolaget,öob.se,,,
+app-no-dev,app,Körkort App,Körkort;Körkortsteori,korkort.se,555444333,123456789,
+ahlens,dtc,Åhléns Duplicate,Åhléns,ahlens.se,111222333,,
+bad-segment,saas,Bad Segment,Bad,bad.se,123,,
+bad-page-id,dtc,Bad Page ID,Bad,bad.se,notdigits,,
+no-search,dtc,Missing Search,,bad.se,123,,
+wrong-cols,dtc,Too Many,a,bad.se,123,,,extra
+"unclosed,dtc,Broken,a,bad.se,123,,
