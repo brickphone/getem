@@ -4,6 +4,7 @@ const DOMAIN_REGEX =
   /^(?=.{1,253}$)[a-z0-9\p{L}](?:[a-z0-9\p{L}-]{0,61}[a-z0-9\p{L}])?(?:\.[a-z0-9\p{L}](?:[a-z0-9\p{L}-]{0,61}[a-z0-9\p{L}])?)+$/u;
 
 const DIGITS_ONLY_REGEX = /^\d+$/;
+const BRAND_ID_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const REPORT_ID_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*-[A-Za-z0-9_-]{16,}$/;
 const URL_SAFE_SUFFIX_REGEX = /^[A-Za-z0-9_-]{16,}$/;
 
@@ -89,9 +90,17 @@ export const BRANDS_CSV_COLUMNS = [
   "official_developer_id",
 ] as const;
 
+export const BrandIdSchema = z
+  .string()
+  .trim()
+  .regex(
+    BRAND_ID_SLUG_REGEX,
+    "brand_id must be a lowercase slug (a-z, 0-9, single hyphens)",
+  );
+
 export const BrandSchema = z
   .object({
-    brand_id: z.string().trim().min(1, "brand_id is required"),
+    brand_id: BrandIdSchema,
     segment: SegmentSchema,
     brand_name: z.string().trim().min(1, "brand_name is required"),
     search_terms: SemicolonListFromCsv.pipe(
@@ -131,7 +140,7 @@ export type Storefront = z.infer<typeof StorefrontSchema>;
 
 const InfringementBaseFields = {
   finding_id: z.string().trim().min(1),
-  brand_id: z.string().trim().min(1),
+  brand_id: BrandIdSchema,
   segment: SegmentSchema,
   brand_name: z.string().trim().min(1),
   flag_reason: z.string().trim().min(1),
@@ -221,7 +230,7 @@ export const BrandReportSchema = z
         REPORT_ID_REGEX,
         "report_id must be a slug, a hyphen, then at least 16 URL-safe characters",
       ),
-    brand_id: z.string().trim().min(1),
+    brand_id: BrandIdSchema,
     brand_name: z.string().trim().min(1),
     segment: SegmentSchema,
     generated_at: z.iso.datetime(),
