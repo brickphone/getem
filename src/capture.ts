@@ -423,7 +423,10 @@ export async function captureLandingSites(
       if (capture.final_url && isOfficialDomain(hostFromUrl(capture.final_url), officialDomains)) {
         rowErrorCodes.push("redirect_to_official");
       }
-      if (normalizeUrlForCompare(targetUrl) !== normalizeUrlForCompare(capture.requested_url)) {
+      if (
+        capture.landing_screenshot_path &&
+        normalizeUrlForCompare(targetUrl) !== normalizeUrlForCompare(capture.requested_url)
+      ) {
         rowErrorCodes.push("captured_other_url");
       }
       if (capture.capture_error) rowErrorCodes.push(capture.capture_error);

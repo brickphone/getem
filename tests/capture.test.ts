@@ -101,7 +101,7 @@ beforeAll(async () => {
       }
 
       if (path === "/slow") {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        await new Promise((resolve) => setTimeout(resolve, 8000));
         return new Response("too slow", { status: 200 });
       }
 
@@ -754,7 +754,7 @@ describe("T5 Playwright site capture (local pages & reruns)", () => {
       const { rawDir, screenshotsDir } = makeTempDirs();
       const item = makeMetaAd({ landing_url: `${baseUrl}/slow` });
       const [first] = await captureLandingSites([item], ["ahlens.se"], {
-        logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 300, browser,
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 2000, browser,
       });
       expect(hitCounts.get("/slow")).toBe(1);
       if (first?.type === "meta_ad") {
@@ -763,10 +763,77 @@ describe("T5 Playwright site capture (local pages & reruns)", () => {
         expect(first.landing_screenshot_path).toBeUndefined();
       }
       const [rerun] = await captureLandingSites([item], ["ahlens.se"], {
-        logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 300, browser,
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 2000, browser,
       });
       expect(hitCounts.get("/slow")).toBe(1);
       expect(rerun).toEqual(first);
+    }
+  });
+
+  test("keeps real error (e.g. dns_error / connection_failed) instead of captured_other_url when shared capture has no screenshot", async () => {
+    const logger = createLogger({ silent: true });
+
+    // 1. Pre-cached dns_error (no screenshot) on path /a -> row 2 on path /b keeps dns_error
+    {
+      const { rawDir, screenshotsDir } = makeTempDirs();
+      const sitesDir = join(rawDir, "_sites");
+      const { mkdirSync, writeFileSync } = await import("node:fs");
+      mkdirSync(sitesDir, { recursive: true });
+      writeFileSync(
+        join(sitesDir, "missing-host.example.json"),
+        JSON.stringify({
+          hostname: "missing-host.example",
+          requested_url: "https://missing-host.example/a",
+          captured_at: "2026-12-21T15:00:00.000Z",
+          capture_error: "dns_error",
+        }),
+        "utf8",
+      );
+
+      const items = [
+        makeMetaAd({ finding_id: "ad_7001", ad_id: "7001", landing_url: "https://missing-host.example/a" }),
+        makeMetaAd({ finding_id: "ad_7002", ad_id: "7002", landing_url: "https://missing-host.example/b" }),
+      ];
+
+      const [r1, r2] = await captureLandingSites(items, ["ahlens.se"], {
+        logger,
+        rawDir,
+        screenshotsDir,
+        browser,
+        rdap: {
+          fetchFn: async () => new Response("", { status: 404 }),
+          resolveNsFn: async () => [],
+        },
+      });
+
+      expect(r1?.type === "meta_ad" && r1.capture_error).toBe("dns_error");
+      expect(r2?.type === "meta_ad" && r2.capture_error).toBe("dns_error");
+      expect(r2?.type === "meta_ad" && r2.landing_screenshot_path).toBeUndefined();
+    }
+
+    // 2. Live closed port (connection_failed, no screenshot) on /a -> row 2 on /b keeps connection_failed
+    {
+      const tempServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+      const closedPort = tempServer.port;
+      tempServer.stop(true);
+
+      const { rawDir, screenshotsDir } = makeTempDirs();
+      const items = [
+        makeMetaAd({ finding_id: "ad_7003", ad_id: "7003", landing_url: `http://127.0.0.1:${closedPort}/a` }),
+        makeMetaAd({ finding_id: "ad_7004", ad_id: "7004", landing_url: `http://127.0.0.1:${closedPort}/b` }),
+      ];
+
+      const [r1, r2] = await captureLandingSites(items, ["ahlens.se"], {
+        logger,
+        rawDir,
+        screenshotsDir,
+        allowPrivateHosts: true,
+        timeoutMs: 3000,
+        browser,
+      });
+
+      expect(r1?.type === "meta_ad" && r1.capture_error).toBe("connection_failed");
+      expect(r2?.type === "meta_ad" && r2.capture_error).toBe("connection_failed");
     }
   });
 
