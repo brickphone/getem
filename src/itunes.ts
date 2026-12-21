@@ -11,6 +11,7 @@ import {
 
 export const DEFAULT_STOREFRONTS: readonly Storefront[] = ["us", "gb", "se"];
 export const MIN_REQUEST_INTERVAL_MS = 3500;
+export const REQUEST_TIMEOUT_MS = 20_000;
 export const MAX_ATTEMPTS = 4;
 const ITUNES_SEARCH_URL = "https://itunes.apple.com/search";
 
@@ -50,20 +51,41 @@ export interface ItunesSearchResult {
   failures: ItunesSearchFailure[];
 }
 
+export interface ItunesRateLimiter {
+  lastRequestStartedAt?: number;
+}
+
+export function createItunesRateLimiter(): ItunesRateLimiter {
+  return {};
+}
+
+const defaultItunesRateLimiter: ItunesRateLimiter = createItunesRateLimiter();
+
+export function resetItunesRateLimiter(): void {
+  defaultItunesRateLimiter.lastRequestStartedAt = undefined;
+}
+
 export type FetchLike = (
   input: string | URL | Request,
   init?: RequestInit,
 ) => Promise<Response>;
 
+export type SetTimeoutLike = (callback: () => void, ms: number) => unknown;
+export type ClearTimeoutLike = (id: unknown) => void;
+
 export interface ItunesSearchOptions {
   logger: Logger;
   rawDir?: string;
   storefronts?: readonly Storefront[];
+  rateLimiter?: ItunesRateLimiter;
   fetchFn?: FetchLike;
   sleepFn?: (ms: number) => Promise<void>;
   nowFn?: () => number;
+  setTimeoutFn?: SetTimeoutLike;
+  clearTimeoutFn?: ClearTimeoutLike;
   minIntervalMs?: number;
   baseBackoffMs?: number;
+  timeoutMs?: number;
   maxAttempts?: number;
 }
 
@@ -154,6 +176,63 @@ function buildSearchUrl(term: string, storefront: Storefront): string {
   return url.toString();
 }
 
+interface TimedResponse {
+  status: number;
+  ok: boolean;
+  bodyText?: string;
+}
+
+async function fetchWithBodyTimeout(
+  url: string,
+  fetchFn: FetchLike,
+  timeoutMs: number,
+  setTimeoutFn: SetTimeoutLike,
+  clearTimeoutFn: ClearTimeoutLike,
+): Promise<TimedResponse> {
+  const controller = new AbortController();
+  let timerId: unknown;
+
+  const abortPromise = new Promise<never>((_, reject) => {
+    const onAbort = () => {
+      const reason = controller.signal.reason;
+      reject(
+        reason instanceof Error
+          ? reason
+          : new Error(`Request timed out after ${timeoutMs}ms`),
+      );
+    };
+
+    if (controller.signal.aborted) {
+      onAbort();
+      return;
+    }
+
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  timerId = setTimeoutFn(() => {
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  const workPromise = (async (): Promise<TimedResponse> => {
+    const res = await fetchFn(url, { method: "GET", signal: controller.signal });
+    if (!res.ok) {
+      return { status: res.status, ok: false };
+    }
+    const bodyText = await res.text();
+    return { status: res.status, ok: true, bodyText };
+  })();
+
+  // Prevent unhandled rejection if abortPromise wins before workPromise settles
+  workPromise.catch(() => {});
+
+  try {
+    return await Promise.race([workPromise, abortPromise]);
+  } finally {
+    clearTimeoutFn(timerId);
+  }
+}
+
 export async function searchItunesForBrand(
   brand: Brand,
   options: ItunesSearchOptions,
@@ -166,21 +245,23 @@ export async function searchItunesForBrand(
     logger,
     rawDir = join("data", "raw"),
     storefronts = DEFAULT_STOREFRONTS,
+    rateLimiter = defaultItunesRateLimiter,
     fetchFn = fetch,
     sleepFn = defaultSleep,
     nowFn = () => Date.now(),
+    setTimeoutFn = (cb, ms) => setTimeout(cb, ms),
+    clearTimeoutFn = (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
     minIntervalMs = MIN_REQUEST_INTERVAL_MS,
     baseBackoffMs = MIN_REQUEST_INTERVAL_MS,
+    timeoutMs = REQUEST_TIMEOUT_MS,
     maxAttempts = MAX_ATTEMPTS,
   } = options;
 
-  let lastRequestStartedAt: number | undefined;
-
   async function waitForSpacing(extraDelayMs = 0): Promise<void> {
     const requiredSinceLast =
-      lastRequestStartedAt === undefined
+      rateLimiter.lastRequestStartedAt === undefined
         ? 0
-        : Math.max(0, minIntervalMs - (nowFn() - lastRequestStartedAt));
+        : Math.max(0, minIntervalMs - (nowFn() - rateLimiter.lastRequestStartedAt));
     const waitMs = Math.max(requiredSinceLast, extraDelayMs);
     if (waitMs > 0) {
       await sleepFn(waitMs);
@@ -211,14 +292,27 @@ export async function searchItunesForBrand(
         attempt === 1 ? 0 : baseBackoffMs * 2 ** (attempt - 2);
       await waitForSpacing(backoffMs);
 
-      lastRequestStartedAt = nowFn();
+      rateLimiter.lastRequestStartedAt = nowFn();
 
       try {
-        const res = await fetchFn(url, { method: "GET" });
+        const res = await fetchWithBodyTimeout(
+          url,
+          fetchFn,
+          timeoutMs,
+          setTimeoutFn,
+          clearTimeoutFn,
+        );
         lastStatus = res.status;
 
         if (res.ok) {
-          const json = (await res.json()) as Partial<ItunesSearchApiResponse>;
+          let json: Partial<ItunesSearchApiResponse>;
+          try {
+            json = JSON.parse(res.bodyText ?? "") as Partial<ItunesSearchApiResponse>;
+          } catch (parseErr) {
+            lastError = `Invalid JSON in iTunes response: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`;
+            break;
+          }
+
           if (!json || !Array.isArray(json.results)) {
             lastError = "Invalid iTunes API response: missing results array";
             break;
@@ -281,19 +375,45 @@ export async function searchItunesForBrand(
       for (let idx = 0; idx < response.results.length; idx++) {
         const rank = idx + 1; // 1-based position before any filtering
         const app = response.results[idx];
-        if (!app) continue;
+        if (!app || typeof app !== "object") {
+          logger.warn("Skipping malformed iTunes result entry", {
+            brand_id: brand.brand_id,
+            storefront,
+            term,
+            rank,
+          });
+          continue;
+        }
 
-        if (
-          app.trackId === undefined ||
-          app.artistId === undefined ||
-          !app.trackName ||
-          !app.trackViewUrl
-        ) {
+        const missingFields: string[] = [];
+        if (app.trackId === undefined || app.trackId === null) {
+          missingFields.push("trackId");
+        }
+        if (app.artistId === undefined || app.artistId === null) {
+          missingFields.push("artistId");
+        }
+        if (!app.trackName || !app.trackName.trim()) {
+          missingFields.push("trackName");
+        }
+        if (!app.trackViewUrl || !app.trackViewUrl.trim()) {
+          missingFields.push("trackViewUrl");
+        }
+
+        if (missingFields.length > 0) {
+          logger.warn("Skipping iTunes result with missing required fields", {
+            brand_id: brand.brand_id,
+            storefront,
+            term,
+            rank,
+            missingFields,
+          });
           continue;
         }
 
         const appId = String(app.trackId);
         const developerId = String(app.artistId);
+        const trackName = app.trackName!;
+        const trackViewUrl = app.trackViewUrl!;
 
         // Never flag official developer or official app ID
         if (
@@ -306,10 +426,10 @@ export async function searchItunesForBrand(
           continue;
         }
 
-        const matchedTerm = trackNameMatchesTerm(app.trackName, term)
+        const matchedTerm = trackNameMatchesTerm(trackName, term)
           ? term
           : brand.search_terms.find((candidateTerm) =>
-              trackNameMatchesTerm(app.trackName!, candidateTerm),
+              trackNameMatchesTerm(trackName, candidateTerm),
             );
         if (!matchedTerm) {
           continue;
@@ -323,24 +443,39 @@ export async function searchItunesForBrand(
           app.sellerName?.trim() || app.artistName?.trim() || undefined;
 
         const findingId = `app_${storefront}_${appId}`;
-        const candidate = InfringementItemSchema.parse({
+        const parsed = InfringementItemSchema.safeParse({
           finding_id: findingId,
           type: "app_store",
           brand_id: brand.brand_id,
           segment: brand.segment,
           brand_name: brand.brand_name,
           flag_reason: flagReason,
-          review_url: app.trackViewUrl,
+          review_url: trackViewUrl,
           detected_at: fetched_at,
           verdict: "",
           storefront,
           app_id: appId,
-          app_name: app.trackName,
+          app_name: trackName,
           developer_id: developerId,
           ...(developerName ? { developer_name: developerName } : {}),
           rank,
         });
 
+        if (!parsed.success) {
+          logger.warn("Skipping iTunes result with invalid fields", {
+            brand_id: brand.brand_id,
+            storefront,
+            term,
+            rank,
+            app_id: appId,
+            issues: parsed.error.issues.map(
+              (issue) => `${issue.path.join(".") || "item"}: ${issue.message}`,
+            ),
+          });
+          continue;
+        }
+
+        const candidate = parsed.data;
         const existing = bestByFindingId.get(findingId);
         if (
           !existing ||

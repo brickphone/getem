@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   MIN_REQUEST_INTERVAL_MS,
+  REQUEST_TIMEOUT_MS,
+  resetItunesRateLimiter,
   searchItunesForBrand,
   trackNameMatchesTerm,
   type FetchLike,
@@ -21,6 +23,7 @@ function makeTempRawDir(): string {
 }
 
 afterEach(() => {
+  resetItunesRateLimiter();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     rmSync(dir, { recursive: true, force: true });
@@ -539,5 +542,185 @@ describe("T6 iTunes App Store clone search", () => {
       const gap = requestLog[i]!.time - requestLog[i - 1]!.time;
       expect(gap).toBeGreaterThanOrEqual(MIN_REQUEST_INTERVAL_MS);
     }
+  });
+
+  test("shares 3.5 s spacing across two separate brands in the same run", async () => {
+    const rawDir = makeTempRawDir();
+    const clock = createFakeClock(Date.parse("2026-12-21T15:00:00.000Z"));
+    const logger = createLogger({ silent: true });
+
+    const callTimes: number[] = [];
+    const fetchFn: FetchLike = async () => {
+      callTimes.push(clock.nowFn());
+      return jsonResponse([]);
+    };
+
+    const brandA: Brand = { ...baseAppBrand, brand_id: "brand-a" };
+    const brandB: Brand = {
+      ...baseAppBrand,
+      brand_id: "brand-b",
+      brand_name: "Klarna",
+      search_terms: ["Klarna"],
+    };
+
+    await searchItunesForBrand(brandA, {
+      logger,
+      rawDir,
+      storefronts: ["se"],
+      fetchFn,
+      sleepFn: clock.sleepFn,
+      nowFn: clock.nowFn,
+    });
+
+    await searchItunesForBrand(brandB, {
+      logger,
+      rawDir,
+      storefronts: ["se"],
+      fetchFn,
+      sleepFn: clock.sleepFn,
+      nowFn: clock.nowFn,
+    });
+
+    expect(callTimes).toHaveLength(2);
+    expect(callTimes[1]! - callTimes[0]!).toBeGreaterThanOrEqual(
+      MIN_REQUEST_INTERVAL_MS,
+    );
+  });
+
+  test("20 s timeout covers response body, treats timeout as network error, retries and succeeds", async () => {
+    const rawDir = makeTempRawDir();
+    const clock = createFakeClock();
+    const logger = createLogger({ silent: true });
+
+    let calls = 0;
+    const requestedTimeouts: number[] = [];
+    let pendingTimer: (() => void) | undefined;
+
+    const setTimeoutFn = (cb: () => void, ms: number) => {
+      requestedTimeouts.push(ms);
+      pendingTimer = cb;
+      return 1;
+    };
+    const clearTimeoutFn = () => {
+      pendingTimer = undefined;
+    };
+
+    const fetchFn: FetchLike = async (_input, init) => {
+      calls += 1;
+      if (calls === 1) {
+        // Headers arrive with HTTP 200, but body hangs until timeout fires
+        const hangingResponse = {
+          ok: true,
+          status: 200,
+          text: () =>
+            new Promise<string>((_, reject) => {
+              init?.signal?.addEventListener("abort", () =>
+                reject(new Error("aborted")),
+              );
+              // Trigger the fake timeout callback while awaiting the body
+              queueMicrotask(() => pendingTimer?.());
+            }),
+        } as unknown as Response;
+        return hangingResponse;
+      }
+
+      return jsonResponse([
+        {
+          trackId: 333444,
+          trackName: "Spotify Clone After Timeout",
+          trackViewUrl: "https://apps.apple.com/se/app/clone/id333444",
+          artistId: 888999,
+          sellerName: "Clone Inc",
+        },
+      ]);
+    };
+
+    const result = await searchItunesForBrand(baseAppBrand, {
+      logger,
+      rawDir,
+      storefronts: ["se"],
+      fetchFn,
+      sleepFn: clock.sleepFn,
+      nowFn: clock.nowFn,
+      setTimeoutFn,
+      clearTimeoutFn,
+    });
+
+    expect(calls).toBe(2);
+    expect(requestedTimeouts).toEqual([REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS]);
+    expect(clock.sleeps).toEqual([MIN_REQUEST_INTERVAL_MS]);
+    expect(result.failures).toEqual([]);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]?.finding_id).toBe("app_se_333444");
+  });
+
+  test("logs and skips results with missing or invalid fields without losing good findings", async () => {
+    const rawDir = makeTempRawDir();
+    const clock = createFakeClock();
+    const logged: string[] = [];
+    const logger = createLogger({
+      silent: true,
+      sink: (line) => logged.push(line),
+    });
+
+    const fetchFn: FetchLike = async () =>
+      jsonResponse([
+        // Rank 1: Good clone
+        {
+          trackId: 111111,
+          trackName: "Spotify Good Clone 1",
+          trackViewUrl: "https://apps.apple.com/se/app/good1/id111111",
+          artistId: 900001,
+          sellerName: "Clone A",
+        },
+        // Rank 2: Bad result — missing trackViewUrl
+        {
+          trackId: 222222,
+          trackName: "Spotify Missing Url",
+          artistId: 900002,
+        },
+        // Rank 3: Bad result — invalid trackViewUrl (fails Zod validation)
+        {
+          trackId: 333333,
+          trackName: "Spotify Bad Url",
+          trackViewUrl: "not-a-valid-url",
+          artistId: 900003,
+        },
+        // Rank 4: Good clone after bad results (must not be lost!)
+        {
+          trackId: 444444,
+          trackName: "Spotify Good Clone 2",
+          trackViewUrl: "https://apps.apple.com/se/app/good2/id444444",
+          artistId: 900004,
+          sellerName: "Clone B",
+        },
+      ]);
+
+    const result = await searchItunesForBrand(baseAppBrand, {
+      logger,
+      rawDir,
+      storefronts: ["se"],
+      fetchFn,
+      sleepFn: clock.sleepFn,
+      nowFn: clock.nowFn,
+    });
+
+    expect(result.failures).toEqual([]);
+    expect(result.findings).toHaveLength(2);
+    expect(result.findings.map((f) => f.finding_id)).toEqual([
+      "app_se_111111",
+      "app_se_444444",
+    ]);
+    if (result.findings[0]?.type === "app_store") {
+      expect(result.findings[0].rank).toBe(1);
+    }
+    if (result.findings[1]?.type === "app_store") {
+      expect(result.findings[1].rank).toBe(4);
+    }
+
+    expect(
+      logged.some((l) => l.includes("missing required fields")),
+    ).toBe(true);
+    expect(logged.some((l) => l.includes("invalid fields"))).toBe(true);
   });
 });
