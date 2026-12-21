@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { chromium, type Browser } from "playwright";
@@ -10,58 +10,47 @@ import {
   InfringementItemSchema,
   type InfringementItem,
 } from "./shared/schema.ts";
+import {
+  classifyCaptureError,
+  detectPlatformHints,
+  hostFromUrl,
+  isMetaHost,
+  isPublicHostname,
+  normalizeHost,
+  normalizeUrlForCompare,
+  pickCaptureError,
+  resolveTargetUrl,
+  type CaptureErrorCode,
+} from "./site-rules.ts";
+
+export {
+  canonicalSiteKey,
+  classifyCaptureError,
+  detectPlatformHints,
+  isManualOnlyHost,
+  isMetaHost,
+  isPublicHostname,
+  normalizeUrlForCompare,
+  pickCaptureError,
+  resolveTargetUrl,
+  type CaptureErrorCode,
+  type MetaAdItem,
+  type TargetUrlResolution,
+} from "./site-rules.ts";
 
 export const SITE_CAPTURE_TIMEOUT_MS = 30_000;
-
-const META_HOSTS = [
-  "facebook.com", "fb.com", "fb.me", "fbcdn.net", "fbsbx.com",
-  "messenger.com", "m.me", "instagram.com", "instagr.am", "cdninstagram.com",
-  "threads.net", "threads.com", "whatsapp.com", "wa.me",
-  "meta.com", "oculus.com", "workplace.com",
-] as const;
-
-const PLATFORM_RULES: ReadonlyArray<{
-  name: string;
-  needles: readonly string[];
-  headers?: readonly string[];
-}> = [
-  {
-    name: "Shopify",
-    needles: ["cdn.shopify.com", "myshopify.com", "shopify.theme", "shopify.shop", "shopify-section"],
-    headers: ["x-shopid", "x-shopify-stage"],
-  },
-  {
-    name: "Shoplazza",
-    needles: ["shoplazza.com", "myshoplazza.com", "cdn.shoplazza.com"],
-  },
-  {
-    name: "WooCommerce",
-    needles: ["woocommerce", "wc-ajax", "wp-content/plugins/woocommerce"],
-  },
-  {
-    name: "Stripe",
-    needles: ["js.stripe.com", "checkout.stripe.com", "stripe.com/v3", "data-stripe"],
-  },
-  {
-    name: "Klarna",
-    needles: ["klarnacdn.net", "js.klarna.com", "klarna-placement", "klarna-payments", "klarna.com/web-sdk"],
-  },
-  {
-    name: "PayPal",
-    needles: ["paypal.com/sdk", "paypalobjects.com", "paypal.com/cgi-bin", "paypal-buttons"],
-  },
-];
-
-export type MetaAdItem = Extract<InfringementItem, { type: "meta_ad" }>;
+export const SCREENSHOT_TIMEOUT_MS = 15_000;
+const POST_LOAD_SETTLE_MS = 50;
 
 export interface CachedSiteCapture {
   hostname: string;
+  requested_url: string;
   captured_at: string;
   final_url?: string;
   http_status?: number;
   platform_hints?: string[];
   landing_screenshot_path?: string;
-  capture_error?: string;
+  capture_error?: CaptureErrorCode;
 }
 
 export interface SiteCaptureSession {
@@ -78,106 +67,26 @@ export interface CaptureOptions {
   screenshotsDir?: string;
   allowPrivateHosts?: boolean;
   timeoutMs?: number;
+  screenshotTimeoutMs?: number;
   nowFn?: () => number;
   browser?: Browser;
   session?: SiteCaptureSession;
   rdap?: Omit<DomainLookupOptions, "logger" | "rawDir">;
 }
 
-export type TargetUrlResolution =
-  | { ok: true; url: string; hostname: string }
-  | { ok: false; capture_error: "no_landing_url" | "needs_manual_url" };
-
-function normalizeHost(rawHost: string): string {
-  return rawHost.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-}
-
-export function isMetaHost(rawHost: string): boolean {
-  const host = normalizeHost(rawHost);
-  if (!host) return false;
-  return META_HOSTS.some((meta) => host === meta || host.endsWith(`.${meta}`));
-}
-
-export function isPublicHostname(rawHost: string): boolean {
-  const host = normalizeHost(rawHost);
-  if (!host || isIP(host) !== 0) return false;
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal")
-  ) {
-    return false;
-  }
-  return host.includes(".");
-}
-
-export function resolveTargetUrl(
-  item: MetaAdItem,
-  officialDomains: readonly string[],
-  allowPrivateHosts = false,
-): TargetUrlResolution {
-  const candidate =
-    item.landing_url_manual?.trim() ||
-    item.landing_url?.trim() ||
-    (item.landing_domain?.trim() ? `https://${item.landing_domain.trim()}/` : "");
-
-  if (!candidate) return { ok: false, capture_error: "no_landing_url" };
-
-  let parsed: URL;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return { ok: false, capture_error: "no_landing_url" };
-  }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, capture_error: "no_landing_url" };
-  }
-
-  const hostname = normalizeHost(parsed.hostname);
-  if (!hostname) return { ok: false, capture_error: "no_landing_url" };
-  if (isMetaHost(hostname) || isOfficialDomain(hostname, officialDomains)) {
-    return { ok: false, capture_error: "needs_manual_url" };
-  }
-  if (!allowPrivateHosts && !isPublicHostname(hostname)) {
-    return { ok: false, capture_error: "no_landing_url" };
-  }
-
-  return { ok: true, url: parsed.toString(), hostname };
-}
-
-export function detectPlatformHints(signals: {
-  html: string;
-  headers: Record<string, string>;
-  urls: readonly string[];
-  finalUrl?: string;
-}): string[] {
-  const haystack = [
-    signals.html,
-    signals.finalUrl ?? "",
-    ...signals.urls,
-    ...Object.entries(signals.headers).map(([k, v]) => `${k}:${v}`),
-  ]
-    .join("\n")
-    .toLowerCase();
-
-  return PLATFORM_RULES.filter(
-    (rule) =>
-      rule.needles.some((needle) => haystack.includes(needle)) ||
-      (rule.headers?.some((h) => h in signals.headers) ?? false),
-  ).map((rule) => rule.name);
-}
-
-function safeCacheFilename(hostname: string): string {
-  return hostname.replace(/[^a-z0-9.-]/gi, "_");
+function safeCacheFilename(siteKey: string): string {
+  return siteKey.replace(/[^a-z0-9.-]/gi, "_");
 }
 
 function readSiteCache(path: string): CachedSiteCapture | undefined {
   if (!existsSync(path)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<CachedSiteCapture>;
-    if (typeof parsed.hostname === "string" && typeof parsed.captured_at === "string") {
+    if (
+      typeof parsed.hostname === "string" &&
+      typeof parsed.requested_url === "string" &&
+      typeof parsed.captured_at === "string"
+    ) {
       return parsed as CachedSiteCapture;
     }
   } catch {
@@ -191,21 +100,50 @@ function writeSiteCache(path: string, record: CachedSiteCapture): void {
   writeFileSync(path, JSON.stringify(record, null, 2), "utf8");
 }
 
+function removeFileQuietly(path: string): void {
+  try {
+    if (existsSync(path)) rmSync(path, { force: true });
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
 async function loadSiteOnce(
   browser: Browser,
   targetUrl: string,
-  hostname: string,
+  siteKey: string,
   screenshotPath: string,
-  options: { logger: Logger; allowPrivateHosts: boolean; timeoutMs: number; capturedAt: string },
+  options: {
+    logger: Logger;
+    allowPrivateHosts: boolean;
+    timeoutMs: number;
+    screenshotTimeoutMs: number;
+    capturedAt: string;
+  },
 ): Promise<CachedSiteCapture> {
-  const { logger, allowPrivateHosts, timeoutMs, capturedAt } = options;
-  const context = await browser.newContext({ acceptDownloads: false });
-
+  const { logger, allowPrivateHosts, timeoutMs, screenshotTimeoutMs, capturedAt } = options;
+  let context: Awaited<ReturnType<Browser["newContext"]>> | undefined;
   let redirectedToMeta = false;
   let downloadBlocked = false;
+  let mainPageResponded = false;
+  let mainHttpStatus: number | undefined;
+  const mainHeaders: Record<string, string> = {};
   const observedUrls: string[] = [];
 
+  const metaError = (): CachedSiteCapture => {
+    removeFileQuietly(screenshotPath);
+    logger.warn("Stopped site capture: redirect to Meta host", { hostname: siteKey });
+    return {
+      hostname: siteKey,
+      requested_url: targetUrl,
+      captured_at: capturedAt,
+      capture_error: "redirect_to_meta",
+    };
+  };
+
   try {
+    context = await browser.newContext({ acceptDownloads: false });
+
     await context.route("**/*", (route) => {
       const reqUrl = route.request().url();
       let reqParsed: URL;
@@ -214,13 +152,11 @@ async function loadSiteOnce(
       } catch {
         return route.continue();
       }
-
       const reqHost = normalizeHost(reqParsed.hostname);
       if (isMetaHost(reqHost)) {
         if (route.request().isNavigationRequest()) redirectedToMeta = true;
         return route.abort("blockedbyclient");
       }
-
       if (
         !allowPrivateHosts &&
         (reqParsed.protocol === "http:" || reqParsed.protocol === "https:") &&
@@ -228,7 +164,6 @@ async function loadSiteOnce(
       ) {
         return route.abort("blockedbyclient");
       }
-
       observedUrls.push(reqUrl);
       return route.continue();
     });
@@ -248,89 +183,172 @@ async function loadSiteOnce(
       download.cancel().catch(() => {});
     });
     page.on("response", (res) => {
-      if (res.request().isNavigationRequest() && res.status() >= 300 && res.status() < 400) {
+      if (!res.request().isNavigationRequest()) return;
+      const status = res.status();
+      if (status >= 300 && status < 400) {
         const loc = res.headers()["location"];
-        if (!loc) return;
-        try {
-          if (isMetaHost(normalizeHost(new URL(loc, res.url()).hostname))) {
-            redirectedToMeta = true;
-            page.close().catch(() => {});
+        if (loc) {
+          try {
+            if (isMetaHost(normalizeHost(new URL(loc, res.url()).hostname))) {
+              redirectedToMeta = true;
+              page.close().catch(() => {});
+            }
+          } catch {
+            // Ignore malformed Location header
           }
-        } catch {
-          // Ignore malformed Location header
+        }
+        return;
+      }
+      if (res.frame() === page.mainFrame()) {
+        mainPageResponded = true;
+        mainHttpStatus = status;
+        for (const [k, v] of Object.entries(res.headers())) {
+          mainHeaders[k.toLowerCase()] = v;
         }
       }
     });
     page.on("request", (req) => {
-      if (!req.isNavigationRequest()) return;
-      try {
-        if (isMetaHost(normalizeHost(new URL(req.url()).hostname))) {
-          redirectedToMeta = true;
-          page.close().catch(() => {});
-        }
-      } catch {
-        // Ignore invalid URL
+      if (req.isNavigationRequest() && isMetaHost(hostFromUrl(req.url()))) {
+        redirectedToMeta = true;
+        page.close().catch(() => {});
       }
     });
 
-    let response;
+    const errorCodes: CaptureErrorCode[] = [];
     try {
-      response = await page.goto(targetUrl, { waitUntil: "load", timeout: timeoutMs });
+      const response = await page.goto(targetUrl, { waitUntil: "load", timeout: timeoutMs });
+      if (response) {
+        mainPageResponded = true;
+        mainHttpStatus = response.status();
+        for (const [k, v] of Object.entries(response.headers())) {
+          mainHeaders[k.toLowerCase()] = v;
+        }
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (redirectedToMeta) {
-        logger.warn("Stopped site capture: redirect to Meta host", { hostname });
-        return { hostname, captured_at: capturedAt, capture_error: "redirect_to_meta" };
+      if (redirectedToMeta) return metaError();
+      const code = classifyCaptureError(err);
+      const detail = err instanceof Error ? err.message : String(err);
+      if (downloadBlocked || code === "download_blocked") {
+        logger.warn("Stopped site capture: download refused", { hostname: siteKey, detail });
+        return {
+          hostname: siteKey,
+          requested_url: targetUrl,
+          captured_at: capturedAt,
+          capture_error: "download_blocked",
+        };
       }
-      if (downloadBlocked || msg.toLowerCase().includes("download is starting")) {
-        logger.warn("Stopped site capture: download refused", { hostname });
-        return { hostname, captured_at: capturedAt, capture_error: "download_blocked" };
+      if (code === "load_timeout" && mainPageResponded) {
+        logger.warn("Site load timed out after main response; capturing partial load", {
+          hostname: siteKey,
+          detail,
+        });
+        errorCodes.push("load_timeout");
+      } else {
+        logger.warn("Site capture failed", { hostname: siteKey, code, detail });
+        return {
+          hostname: siteKey,
+          requested_url: targetUrl,
+          captured_at: capturedAt,
+          capture_error: code,
+        };
       }
-      logger.warn("Site capture failed", { hostname, error: msg });
-      return { hostname, captured_at: capturedAt, capture_error: msg };
     }
 
-    const finalUrl = page.url();
-    let finalHost = "";
-    try {
-      finalHost = normalizeHost(new URL(finalUrl).hostname);
-    } catch {
-      finalHost = "";
+    if (!redirectedToMeta && !page.isClosed()) {
+      await page.waitForTimeout(POST_LOAD_SETTLE_MS).catch(() => {});
     }
 
-    if (redirectedToMeta || (finalHost && isMetaHost(finalHost))) {
-      logger.warn("Stopped site capture: redirect to Meta host", { hostname });
-      return { hostname, captured_at: capturedAt, capture_error: "redirect_to_meta" };
-    }
+    const finalUrl = page.isClosed() ? "" : page.url();
+    if (redirectedToMeta || isMetaHost(hostFromUrl(finalUrl))) return metaError();
     if (downloadBlocked) {
-      logger.warn("Stopped site capture: download refused", { hostname });
-      return { hostname, captured_at: capturedAt, capture_error: "download_blocked" };
+      logger.warn("Stopped site capture: download refused", { hostname: siteKey });
+      return {
+        hostname: siteKey,
+        requested_url: targetUrl,
+        captured_at: capturedAt,
+        capture_error: "download_blocked",
+      };
     }
 
-    const mainHeaders: Record<string, string> = {};
-    if (response) {
-      for (const [k, v] of Object.entries(response.headers())) {
-        mainHeaders[k.toLowerCase()] = v;
+    let html = "";
+    try {
+      html = await page.content();
+    } catch (err) {
+      if (redirectedToMeta) return metaError();
+      logger.warn("Failed reading page content", {
+        hostname: siteKey,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+    if (redirectedToMeta || isMetaHost(hostFromUrl(page.isClosed() ? "" : page.url()))) {
+      return metaError();
+    }
+
+    const platformHints = detectPlatformHints({
+      html,
+      headers: mainHeaders,
+      urls: observedUrls,
+      finalUrl,
+    });
+
+    let screenshotSaved = false;
+    mkdirSync(dirname(screenshotPath), { recursive: true });
+    try {
+      await page.screenshot({ path: screenshotPath, fullPage: true, timeout: screenshotTimeoutMs });
+      screenshotSaved = true;
+    } catch (fullErr) {
+      if (redirectedToMeta) return metaError();
+      logger.warn("Full-page screenshot failed; retrying viewport screenshot", {
+        hostname: siteKey,
+        detail: fullErr instanceof Error ? fullErr.message : String(fullErr),
+      });
+      try {
+        await page.screenshot({ path: screenshotPath, fullPage: false, timeout: screenshotTimeoutMs });
+        screenshotSaved = true;
+        errorCodes.push("screenshot_partial");
+      } catch (vpErr) {
+        if (redirectedToMeta) return metaError();
+        removeFileQuietly(screenshotPath);
+        logger.warn("Viewport screenshot fallback failed", {
+          hostname: siteKey,
+          detail: vpErr instanceof Error ? vpErr.message : String(vpErr),
+        });
+        errorCodes.push("capture_failed");
       }
     }
 
-    const html = await page.content();
-    const platformHints = detectPlatformHints({ html, headers: mainHeaders, urls: observedUrls, finalUrl });
+    const postShotUrl = page.isClosed() ? finalUrl : page.url();
+    if (redirectedToMeta || isMetaHost(hostFromUrl(postShotUrl))) return metaError();
 
-    mkdirSync(dirname(screenshotPath), { recursive: true });
-    await page.screenshot({ path: screenshotPath, fullPage: true });
-
-    const httpStatus = response?.status();
+    const safeFinalUrl = postShotUrl && postShotUrl !== "about:blank" ? postShotUrl : finalUrl;
+    const captureError = pickCaptureError(errorCodes);
     return {
-      hostname,
+      hostname: siteKey,
+      requested_url: targetUrl,
       captured_at: capturedAt,
-      ...(finalUrl && finalUrl !== "about:blank" ? { final_url: finalUrl } : {}),
-      ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
+      ...(safeFinalUrl && safeFinalUrl !== "about:blank" ? { final_url: safeFinalUrl } : {}),
+      ...(mainHttpStatus !== undefined ? { http_status: mainHttpStatus } : {}),
       ...(platformHints.length > 0 ? { platform_hints: platformHints } : {}),
-      landing_screenshot_path: screenshotPath,
+      ...(screenshotSaved ? { landing_screenshot_path: screenshotPath } : {}),
+      ...(captureError ? { capture_error: captureError } : {}),
+    };
+  } catch (err) {
+    if (redirectedToMeta) return metaError();
+    removeFileQuietly(screenshotPath);
+    const code = downloadBlocked ? "download_blocked" : classifyCaptureError(err);
+    logger.warn("Unexpected error in loadSiteOnce", {
+      hostname: siteKey,
+      code,
+      detail: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      hostname: siteKey,
+      requested_url: targetUrl,
+      captured_at: capturedAt,
+      capture_error: code,
     };
   } finally {
-    await context.close().catch(() => {});
+    await context?.close().catch(() => {});
   }
 }
 
@@ -345,6 +363,7 @@ export async function captureLandingSites(
     screenshotsDir = "screenshots",
     allowPrivateHosts = false,
     timeoutMs = SITE_CAPTURE_TIMEOUT_MS,
+    screenshotTimeoutMs = SCREENSHOT_TIMEOUT_MS,
     nowFn = () => Date.now(),
     session = createSiteCaptureSession(),
     rdap,
@@ -372,36 +391,47 @@ export async function captureLandingSites(
         continue;
       }
 
-      const { url: targetUrl, hostname } = resolved;
-      const safeName = safeCacheFilename(hostname);
+      const { url: targetUrl, siteKey } = resolved;
+      const safeName = safeCacheFilename(siteKey);
       const siteCachePath = join(rawDir, "_sites", `${safeName}.json`);
       const screenshotPath = join(screenshotsDir, "_sites", `${safeName}.png`);
 
-      let capture = session.sites.get(hostname) ?? readSiteCache(siteCachePath);
+      let capture = session.sites.get(siteKey) ?? readSiteCache(siteCachePath);
       if (!capture) {
-        capture = await loadSiteOnce(await getBrowser(), targetUrl, hostname, screenshotPath, {
+        capture = await loadSiteOnce(await getBrowser(), targetUrl, siteKey, screenshotPath, {
           logger,
           allowPrivateHosts,
           timeoutMs,
+          screenshotTimeoutMs,
           capturedAt: new Date(nowFn()).toISOString(),
         });
         writeSiteCache(siteCachePath, capture);
       }
-      session.sites.set(hostname, capture);
+      session.sites.set(siteKey, capture);
 
       let domainData: Awaited<ReturnType<typeof lookupDomainData>> = {};
       try {
-        domainData = await lookupDomainData(hostname, capture.captured_at, { logger, rawDir, ...rdap });
+        domainData = await lookupDomainData(siteKey, capture.captured_at, { logger, rawDir, ...rdap });
       } catch (err) {
         logger.warn("Domain lookup failed unexpectedly", {
-          hostname,
-          error: err instanceof Error ? err.message : String(err),
+          hostname: siteKey,
+          detail: err instanceof Error ? err.message : String(err),
         });
       }
 
+      const rowErrorCodes: CaptureErrorCode[] = [];
+      if (capture.final_url && isOfficialDomain(hostFromUrl(capture.final_url), officialDomains)) {
+        rowErrorCodes.push("redirect_to_official");
+      }
+      if (normalizeUrlForCompare(targetUrl) !== normalizeUrlForCompare(capture.requested_url)) {
+        rowErrorCodes.push("captured_other_url");
+      }
+      if (capture.capture_error) rowErrorCodes.push(capture.capture_error);
+      const effectiveError = pickCaptureError(rowErrorCodes);
+
       const validLandingDomain =
-        isIP(hostname) === 0 && DomainSchema.safeParse(hostname).success
-          ? hostname
+        isIP(siteKey) === 0 && DomainSchema.safeParse(siteKey).success
+          ? siteKey
           : item.landing_domain;
 
       enriched.push(
@@ -412,7 +442,7 @@ export async function captureLandingSites(
           ...(capture.http_status !== undefined ? { http_status: capture.http_status } : {}),
           ...(capture.platform_hints && capture.platform_hints.length > 0 ? { platform_hints: capture.platform_hints } : {}),
           ...(capture.landing_screenshot_path ? { landing_screenshot_path: capture.landing_screenshot_path } : {}),
-          ...(capture.capture_error ? { capture_error: capture.capture_error } : {}),
+          ...(effectiveError ? { capture_error: effectiveError } : {}),
           ...(domainData.registrar ? { registrar: domainData.registrar } : {}),
           ...(domainData.domain_age_days !== undefined ? { domain_age_days: domainData.domain_age_days } : {}),
           ...(domainData.rdap_status ? { rdap_status: domainData.rdap_status } : {}),
