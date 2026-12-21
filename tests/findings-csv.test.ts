@@ -154,7 +154,7 @@ describe("T7a findings CSV read/write/merge", () => {
 
   test("merge keeps verdict and landing_url_manual, isolates same finding_id across two brands, and never drops reviewed/manual rows", () => {
     const existing: InfringementItem[] = [
-      // Brand A reviewed ad (present in new scan -> verdict & manual URL kept, reach updated)
+      // Brand A reviewed ad (present in new scan -> verdict, manual URL & ad_screenshot_path kept, reach updated)
       {
         ...sampleMetaAd,
         brand_id: "ahlens",
@@ -162,6 +162,7 @@ describe("T7a findings CSV read/write/merge", () => {
         ad_id: "555",
         verdict: "confirmed",
         landing_url_manual: "https://manual-a.example/deal",
+        ad_screenshot_path: "screenshots/manual/ad_555.png",
         se_reach: 100,
       },
       // Brand B SAME finding_id (different brand_id -> independent verdict!)
@@ -191,7 +192,17 @@ describe("T7a findings CSV read/write/merge", () => {
         verdict: "",
         landing_url_manual: "https://kept-because-manual.example/shop",
       },
-      // Unreviewed row with no manual URL missing from new scan -> dropped
+      // Blank verdict and no landing_url_manual, but has hand-filled ad_screenshot_path -> MUST BE KEPT
+      {
+        ...sampleMetaAd,
+        brand_id: "ahlens",
+        finding_id: "ad_778",
+        ad_id: "778",
+        verdict: "",
+        landing_url_manual: undefined,
+        ad_screenshot_path: "screenshots/manual/ad_778.png",
+      },
+      // Unreviewed row with no manual data missing from new scan -> dropped
       {
         ...sampleMetaAd,
         brand_id: "ahlens",
@@ -199,6 +210,7 @@ describe("T7a findings CSV read/write/merge", () => {
         ad_id: "888",
         verdict: "",
         landing_url_manual: undefined,
+        ad_screenshot_path: undefined,
       },
     ];
 
@@ -210,6 +222,7 @@ describe("T7a findings CSV read/write/merge", () => {
         ad_id: "555",
         verdict: "",
         landing_url_manual: undefined,
+        ad_screenshot_path: undefined,
         se_reach: 999,
       },
       {
@@ -225,7 +238,7 @@ describe("T7a findings CSV read/write/merge", () => {
     ];
 
     const merged = mergeFindings(existing, incoming);
-    expect(merged).toHaveLength(4);
+    expect(merged).toHaveLength(5);
 
     const ahlens555 = merged.find(
       (i) => i.brand_id === "ahlens" && i.finding_id === "ad_555",
@@ -235,11 +248,15 @@ describe("T7a findings CSV read/write/merge", () => {
     );
     const keptReviewed = merged.find((i) => i.finding_id === "app_se_999");
     const keptManual = merged.find((i) => i.finding_id === "ad_777");
+    const keptAdShot = merged.find((i) => i.finding_id === "ad_778");
     const droppedUnreviewed = merged.find((i) => i.finding_id === "ad_888");
 
     expect(ahlens555?.verdict).toBe("confirmed");
     expect(ahlens555?.type === "meta_ad" && ahlens555.landing_url_manual).toBe(
       "https://manual-a.example/deal",
+    );
+    expect(ahlens555?.type === "meta_ad" && ahlens555.ad_screenshot_path).toBe(
+      "screenshots/manual/ad_555.png",
     );
     expect(ahlens555?.type === "meta_ad" && ahlens555.se_reach).toBe(999);
 
@@ -250,20 +267,35 @@ describe("T7a findings CSV read/write/merge", () => {
     expect(
       keptManual?.type === "meta_ad" && keptManual.landing_url_manual,
     ).toBe("https://kept-because-manual.example/shop");
+    expect(
+      keptAdShot?.type === "meta_ad" && keptAdShot.ad_screenshot_path,
+    ).toBe("screenshots/manual/ad_778.png");
     expect(droppedUnreviewed).toBeUndefined();
   });
 
-  test("stops with row number on invalid verdict and never overwrites unreadable/invalid existing file", () => {
+  test("stops with spreadsheet row number (ignoring embedded newlines) and finding_id on invalid verdict, never overwriting file", () => {
     const dir = makeTempDir();
     const csvPath = join(dir, "findings.csv");
 
-    const validCsv = serializeFindingsCsv([sampleMetaAd, sampleAppClone]);
-    const brokenCsv = validCsv.replace(",confirmed,", ",maybe_fake,");
+    // Row 2 has 3 embedded line breaks in ad_text; Row 3 is sampleAppClone with invalid verdict
+    const validCsv = serializeFindingsCsv([
+      sampleMetaAd,
+      { ...sampleAppClone, verdict: "confirmed" },
+    ]);
+    // Replace only row 3's verdict (leave row 2 confirmed)
+    const lastConfirmedIdx = validCsv.lastIndexOf(",confirmed,");
+    const brokenCsv =
+      validCsv.slice(0, lastConfirmedIdx) +
+      ",maybe_fake," +
+      validCsv.slice(lastConfirmedIdx + ",confirmed,".length);
     writeFileSync(csvPath, brokenCsv, "utf8");
 
-    expect(() => readFindingsCsv(csvPath)).toThrow(/Row 2\b.*verdict/i);
+    // File line is 5, but spreadsheet row is Row 3, and finding_id must appear in error
+    expect(() => readFindingsCsv(csvPath)).toThrow(
+      /Row 3 \(finding_id=app_se_10293847561029384\).*verdict/i,
+    );
     expect(() => mergeAndWriteFindingsCsv(csvPath, [sampleMetaAd])).toThrow(
-      /Row 2\b.*verdict/i,
+      /Row 3 \(finding_id=app_se_10293847561029384\).*verdict/i,
     );
 
     // Existing file must NOT have been overwritten

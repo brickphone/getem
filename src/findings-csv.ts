@@ -83,15 +83,12 @@ function formatOptionalInt(value: number | undefined): string {
 function parseOptionalInt(
   raw: string,
   column: string,
-  rowNumber: number,
-  sourceLabel: string,
+  rowPrefix: string,
 ): number | undefined {
   const trimmed = unescapeSpreadsheetText(raw).trim();
   if (trimmed === "") return undefined;
   if (!/^\d+$/.test(trimmed)) {
-    throw new Error(
-      `Row ${rowNumber} in ${sourceLabel}: invalid integer in "${column}": "${raw}"`,
-    );
+    throw new Error(`${rowPrefix}: invalid integer in "${column}": "${raw}"`);
   }
   return Number(trimmed);
 }
@@ -256,12 +253,15 @@ export function parseFindingsCsvContent(
 
   for (let i = 1; i < records.length; i++) {
     const rec = records[i]!;
+    // Spreadsheet row: header = row 1, each CSV record = 1 row regardless of embedded line breaks
+    const sheetRow = i + 1;
+
     if (!rec.ok) {
-      throw new Error(`Row ${rec.rowNumber} in ${sourceLabel}: ${rec.error}`);
+      throw new Error(`Row ${sheetRow} in ${sourceLabel}: ${rec.error}`);
     }
     if (rec.fields.length !== headers.length) {
       throw new Error(
-        `Row ${rec.rowNumber} in ${sourceLabel}: expected ${headers.length} columns, got ${rec.fields.length}`,
+        `Row ${sheetRow} in ${sourceLabel}: expected ${headers.length} columns, got ${rec.fields.length}`,
       );
     }
 
@@ -270,9 +270,14 @@ export function parseFindingsCsvContent(
       raw[headers[col]!] = rec.fields[col]!;
     }
 
+    const findingId = unescapeSpreadsheetText(raw.finding_id ?? "").trim();
+    const rowPrefix = findingId
+      ? `Row ${sheetRow} (finding_id=${findingId}) in ${sourceLabel}`
+      : `Row ${sheetRow} in ${sourceLabel}`;
+
     const type = unescapeSpreadsheetText(raw.type ?? "").trim();
     const base = {
-      finding_id: unescapeSpreadsheetText(raw.finding_id ?? "").trim(),
+      finding_id: findingId,
       type,
       brand_id: unescapeSpreadsheetText(raw.brand_id ?? "").trim(),
       segment: unescapeSpreadsheetText(raw.segment ?? "").trim(),
@@ -286,10 +291,10 @@ export function parseFindingsCsvContent(
     let candidate: Record<string, unknown>;
     if (type === "meta_ad") {
       const adTextRaw = unescapeSpreadsheetText(raw.ad_text ?? "");
-      const euReach = parseOptionalInt(raw.eu_total_reach ?? "", "eu_total_reach", rec.rowNumber, sourceLabel);
-      const seReach = parseOptionalInt(raw.se_reach ?? "", "se_reach", rec.rowNumber, sourceLabel);
-      const httpStatus = parseOptionalInt(raw.http_status ?? "", "http_status", rec.rowNumber, sourceLabel);
-      const domainAgeDays = parseOptionalInt(raw.domain_age_days ?? "", "domain_age_days", rec.rowNumber, sourceLabel);
+      const euReach = parseOptionalInt(raw.eu_total_reach ?? "", "eu_total_reach", rowPrefix);
+      const seReach = parseOptionalInt(raw.se_reach ?? "", "se_reach", rowPrefix);
+      const httpStatus = parseOptionalInt(raw.http_status ?? "", "http_status", rowPrefix);
+      const domainAgeDays = parseOptionalInt(raw.domain_age_days ?? "", "domain_age_days", rowPrefix);
       const pageName = optionalText(raw.page_name ?? "");
       const landingUrl = optionalText(raw.landing_url ?? "");
       const urlSource = optionalText(raw.url_source ?? "")?.trim();
@@ -336,13 +341,11 @@ export function parseFindingsCsvContent(
         app_id: stripIdPrefix(raw.app_id ?? "", "app_"),
         app_name: unescapeSpreadsheetText(raw.app_name ?? ""),
         developer_id: stripIdPrefix(raw.developer_id ?? "", "dev_"),
-        rank: parseOptionalInt(raw.rank ?? "", "rank", rec.rowNumber, sourceLabel),
+        rank: parseOptionalInt(raw.rank ?? "", "rank", rowPrefix),
         ...(devName !== undefined ? { developer_name: devName } : {}),
       };
     } else {
-      throw new Error(
-        `Row ${rec.rowNumber} in ${sourceLabel}: invalid type "${type}"`,
-      );
+      throw new Error(`${rowPrefix}: invalid type "${type}"`);
     }
 
     const parsed = InfringementItemSchema.safeParse(candidate);
@@ -350,13 +353,13 @@ export function parseFindingsCsvContent(
       const issues = parsed.error.issues
         .map((iss) => `${iss.path.join(".") || "row"}: ${iss.message}`)
         .join("; ");
-      throw new Error(`Row ${rec.rowNumber} in ${sourceLabel}: ${issues}`);
+      throw new Error(`${rowPrefix}: ${issues}`);
     }
 
     const key = `${parsed.data.brand_id}\0${parsed.data.finding_id}`;
     if (seenKeys.has(key)) {
       throw new Error(
-        `Row ${rec.rowNumber} in ${sourceLabel}: duplicate brand_id + finding_id (${parsed.data.brand_id}, ${parsed.data.finding_id})`,
+        `${rowPrefix}: duplicate brand_id + finding_id (${parsed.data.brand_id}, ${parsed.data.finding_id})`,
       );
     }
     seenKeys.add(key);
@@ -377,7 +380,9 @@ function findingKey(item: InfringementItem): string {
 
 function hasManualReviewData(item: InfringementItem): boolean {
   if (item.verdict !== "") return true;
-  if (item.type === "meta_ad" && item.landing_url_manual) return true;
+  if (item.type === "meta_ad" && (item.landing_url_manual || item.ad_screenshot_path)) {
+    return true;
+  }
   return false;
 }
 
@@ -410,6 +415,9 @@ export function mergeFindings(
           verdict: prev.verdict,
           ...(prev.landing_url_manual
             ? { landing_url_manual: prev.landing_url_manual }
+            : {}),
+          ...(prev.ad_screenshot_path
+            ? { ad_screenshot_path: prev.ad_screenshot_path }
             : {}),
         }),
       );

@@ -3,6 +3,15 @@ import type { Brand, InfringementItem, Segment } from "./shared/schema.ts";
 
 export type BrandStatus = "complete" | "incomplete";
 
+export interface BrandScanStatusInput {
+  status: BrandStatus;
+  reason?: string;
+}
+
+export type BrandScanStatusMap =
+  | ReadonlyMap<string, BrandScanStatusInput>
+  | Readonly<Record<string, BrandScanStatusInput>>;
+
 export interface BrandSummaryRow {
   brand_id: string;
   segment: Segment;
@@ -90,16 +99,27 @@ function buildShareMetric(numerator: number, denominator: number): ShareMetric {
   };
 }
 
-function getIncompleteReason(
+function resolveBrandScanStatus(
   brandId: string,
-  incompleteReasons?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
-): string {
-  if (!incompleteReasons) return "";
-  const raw =
-    incompleteReasons instanceof Map
-      ? incompleteReasons.get(brandId)
-      : (incompleteReasons as Readonly<Record<string, string>>)[brandId];
-  return raw?.trim() ?? "";
+  scanStatuses: BrandScanStatusMap,
+): { status: BrandStatus; incomplete_reason: string } {
+  const entry =
+    scanStatuses instanceof Map
+      ? scanStatuses.get(brandId)
+      : (scanStatuses as Readonly<Record<string, BrandScanStatusInput>>)[brandId];
+
+  if (!entry) {
+    return { status: "incomplete", incomplete_reason: "not_scanned" };
+  }
+
+  if (entry.status === "incomplete") {
+    return {
+      status: "incomplete",
+      incomplete_reason: entry.reason?.trim() || "incomplete",
+    };
+  }
+
+  return { status: "complete", incomplete_reason: "" };
 }
 
 function isProvisionalUnreviewed(item: InfringementItem): boolean {
@@ -111,7 +131,7 @@ function isProvisionalUnreviewed(item: InfringementItem): boolean {
 export function summarizeScan(
   brands: readonly Brand[],
   findings: readonly InfringementItem[],
-  incompleteReasons?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+  scanStatuses: BrandScanStatusMap,
 ): ScanSummary {
   const findingsByBrand = new Map<string, InfringementItem[]>();
   let provisionalUnreviewedCount = 0;
@@ -132,8 +152,10 @@ export function summarizeScan(
   const incompleteBrands: IncompleteBrandEntry[] = [];
 
   for (const brand of brands) {
-    const reason = getIncompleteReason(brand.brand_id, incompleteReasons);
-    const status: BrandStatus = reason ? "incomplete" : "complete";
+    const { status, incomplete_reason: reason } = resolveBrandScanStatus(
+      brand.brand_id,
+      scanStatuses,
+    );
     const items = findingsByBrand.get(brand.brand_id) ?? [];
 
     let high = 0;

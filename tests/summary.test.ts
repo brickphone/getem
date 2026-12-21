@@ -129,7 +129,13 @@ describe("T7a pure scan summary", () => {
     const summary = summarizeScan(
       [dtcA, dtcB, dtcIncomplete, appA, appB],
       findings,
-      { kappahl: "meta_rate_limited" },
+      {
+        ahlens: { status: "complete" },
+        "oob-se": { status: "complete" },
+        kappahl: { status: "incomplete", reason: "meta_rate_limited" },
+        spotify: { status: "complete" },
+        klarna: { status: "complete" },
+      },
     );
 
     // Only a Low finding is unreviewed -> NOT provisional!
@@ -214,6 +220,7 @@ describe("T7a pure scan summary", () => {
     const withUnreviewedMedium = summarizeScan(
       [dtcA],
       [makeAd({ severity: "medium", verdict: "" })],
+      { ahlens: { status: "complete" } },
     );
     expect(withUnreviewedMedium.provisional).toBe(true);
     expect(withUnreviewedMedium.provisional_unreviewed_count).toBe(1);
@@ -221,6 +228,7 @@ describe("T7a pure scan summary", () => {
     const withUnreviewedApp = summarizeScan(
       [appA],
       [makeApp({ verdict: "" })],
+      { spotify: { status: "complete" } },
     );
     expect(withUnreviewedApp.provisional).toBe(true);
     expect(withUnreviewedApp.provisional_unreviewed_count).toBe(1);
@@ -228,15 +236,43 @@ describe("T7a pure scan summary", () => {
     const withOnlyUnreviewedLow = summarizeScan(
       [dtcA],
       [makeAd({ severity: "low", verdict: "" })],
+      { ahlens: { status: "complete" } },
     );
     expect(withOnlyUnreviewedLow.provisional).toBe(false);
+  });
+
+  test('brand with no explicit status is incomplete with reason "not_scanned" and never counts as complete', () => {
+    const summary = summarizeScan(
+      [dtcA, dtcB],
+      [makeAd({ brand_id: "ahlens", verdict: "confirmed", se_reach: 500 })],
+      { ahlens: { status: "complete" } }, // oob-se omitted -> not_scanned
+    );
+
+    const rowOob = summary.brands.find((b) => b.brand_id === "oob-se")!;
+    expect(rowOob.status).toBe("incomplete");
+    expect(rowOob.incomplete_reason).toBe("not_scanned");
+    expect(summary.incomplete_brands).toEqual([
+      {
+        brand_id: "oob-se",
+        segment: "dtc",
+        brand_name: "ÖoB",
+        incomplete_reason: "not_scanned",
+      },
+    ]);
+    // Denominator is 1 (only ahlens is complete), NOT 2!
+    expect(summary.deciding.dtc_confirmed_ad_with_reach).toEqual({
+      numerator: 1,
+      denominator: 1,
+      share: 1,
+      display: "1/1 (100.0%)",
+    });
   });
 
   test('returns "no data" (never 0%) when there are no complete brands in a segment', () => {
     const summary = summarizeScan(
       [dtcIncomplete],
       [],
-      { kappahl: "meta_failed" },
+      { kappahl: { status: "incomplete", reason: "meta_failed" } },
     );
 
     expect(summary.deciding.dtc_confirmed_ad_with_reach).toEqual({
