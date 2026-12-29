@@ -126,7 +126,7 @@ function resolveBrandScanStatus(
 
 function isProvisionalUnreviewed(item: InfringementItem): boolean {
   if (item.verdict !== "") return false;
-  if (item.type === "app_store") return true;
+  if (item.type === "fake_shop" || item.type === "app_store") return true;
   return item.severity === "high" || item.severity === "medium";
 }
 
@@ -179,6 +179,10 @@ export function summarizeScan(
       if (item.type === "app_store") {
         appFlags += 1;
         if (item.verdict === "confirmed") confirmedApps += 1;
+        continue;
+      }
+
+      if (item.type !== "meta_ad") {
         continue;
       }
 

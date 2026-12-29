@@ -13,6 +13,7 @@ import {
   unescapeSpreadsheetText,
   writeFindingsCsv,
 } from "../src/findings-csv.ts";
+import { parseCsvRecords } from "../src/shared/csv.ts";
 import type { InfringementItem } from "../src/shared/schema.ts";
 
 const tempDirs: string[] = [];
@@ -319,5 +320,78 @@ describe("T7a findings CSV read/write/merge", () => {
     // Temp file cleaned up, target file not created
     expect(existsSync(csvPath)).toBe(false);
     expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test("T10a: Google-found fake_shop survives save/reload with all ad fields blank, and merge preserves verdict, original detected_at, and combined sources", () => {
+    const dir = makeTempDir();
+    const csvPath = join(dir, "findings.csv");
+
+    const shop: Extract<InfringementItem, { type: "fake_shop" }> = {
+      finding_id: "shop_fake-ahlens.se",
+      type: "fake_shop",
+      brand_id: "ahlens",
+      segment: "dtc",
+      brand_name: "Åhléns",
+      flag_reason: "Found on Google for Åhléns rea",
+      review_url: "https://www.fake-ahlens.se/rea",
+      detected_at: "2026-12-28T09:00:00.000Z",
+      verdict: "confirmed",
+      shop_url: "https://www.fake-ahlens.se/rea",
+      shop_domain: "fake-ahlens.se",
+      sources: ["google"],
+      final_url: "https://www.fake-ahlens.se/rea",
+      http_status: 200,
+      platform_hints: ["Shopify"],
+      payment_hints: ["Klarna", "Stripe"],
+      registrar: "NameCheap, Inc.",
+      domain_age_days: 5,
+      rdap_status: "ok",
+      nameservers: ["ns1.example.net"],
+      landing_screenshot_path: "screenshots/_sites/fake-ahlens.se.png",
+    };
+
+    writeFindingsCsv(csvPath, [shop]);
+    const rawCsv = readFileSync(csvPath, "utf8");
+    const parsedRecords = parseCsvRecords(rawCsv);
+    const headers = parsedRecords[0]!.ok ? parsedRecords[0]!.fields : [];
+    const rowValues = parsedRecords[1]!.ok ? parsedRecords[1]!.fields : [];
+    const adOnlyCols = [
+      "ad_id",
+      "page_id",
+      "severity",
+      "page_name",
+      "ad_text",
+      "eu_total_reach",
+      "se_reach",
+      "landing_url",
+      "url_source",
+      "landing_url_manual",
+      "landing_domain",
+      "ad_screenshot_path",
+    ];
+    for (const col of adOnlyCols) {
+      const idx = headers.indexOf(col);
+      expect(idx).toBeGreaterThanOrEqual(0);
+      expect(rowValues[idx]).toBe("");
+    }
+
+    const loaded = readFindingsCsv(csvPath);
+    expect(loaded).toEqual([shop]);
+
+    // Rerun finds the same shop later from a second source -> keeps verdict & original detected_at, combines sources
+    const incoming: InfringementItem = {
+      ...shop,
+      detected_at: "2026-12-29T15:00:00.000Z",
+      verdict: "",
+      sources: ["google", "customer_tip"],
+    };
+    const merged = mergeAndWriteFindingsCsv(csvPath, [incoming]);
+    expect(merged).toHaveLength(1);
+    const updated = merged[0]!;
+    expect(updated.verdict).toBe("confirmed");
+    expect(updated.detected_at).toBe("2026-12-28T09:00:00.000Z");
+    if (updated.type === "fake_shop") {
+      expect(updated.sources).toEqual(["google", "customer_tip"]);
+    }
   });
 });

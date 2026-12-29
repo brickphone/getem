@@ -2,6 +2,8 @@ import { z } from "zod";
 
 const DOMAIN_REGEX =
   /^(?=.{1,253}$)[a-z0-9\p{L}](?:[a-z0-9\p{L}-]{0,61}[a-z0-9\p{L}])?(?:\.[a-z0-9\p{L}](?:[a-z0-9\p{L}-]{0,61}[a-z0-9\p{L}])?)+$/u;
+const ASCII_DOMAIN_REGEX =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 const DIGITS_ONLY_REGEX = /^\d+$/;
 const BRAND_ID_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -29,7 +31,7 @@ function hasForbiddenSecretOrSnapshotUrl(value: string): boolean {
   );
 }
 
-const SafeUrlSchema = z
+export const SafeUrlSchema = z
   .url()
   .refine((value) => !hasForbiddenSecretOrSnapshotUrl(value), {
     message:
@@ -74,6 +76,14 @@ export const DomainSchema = z
   .toLowerCase()
   .refine((value) => DOMAIN_REGEX.test(value), {
     message: "Invalid domain name",
+  });
+
+export const AsciiDomainSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine((value) => ASCII_DOMAIN_REGEX.test(value), {
+    message: "Invalid ASCII domain name",
   });
 
 export const SegmentSchema = z.enum(["dtc", "app"]);
@@ -137,6 +147,16 @@ export type RdapStatus = z.infer<typeof RdapStatusSchema>;
 
 export const StorefrontSchema = z.enum(["us", "gb", "se"]);
 export type Storefront = z.infer<typeof StorefrontSchema>;
+
+export const ShopSourceSchema = z.enum([
+  "google",
+  "customer_tip",
+  "brand_warning",
+  "lookalike_domain",
+  "meta_ad",
+  "other",
+]);
+export type ShopSource = z.infer<typeof ShopSourceSchema>;
 
 const InfringementBaseFields = {
   finding_id: z.string().trim().min(1),
@@ -214,7 +234,49 @@ export const AppStoreInfringementItemSchema = z
     }
   });
 
+export const FakeShopInfringementItemSchema = z
+  .object({
+    ...InfringementBaseFields,
+    type: z.literal("fake_shop"),
+    shop_url: SafeUrlSchema,
+    shop_domain: AsciiDomainSchema,
+    sources: z
+      .array(ShopSourceSchema)
+      .min(1, "At least one shop source is required")
+      .refine((list) => new Set(list).size === list.length, {
+        message: "Shop sources must not contain duplicates",
+      }),
+
+    // Optional capture, hint & domain lookup fields
+    final_url: OptionalSafeUrl,
+    http_status: z.number().int().min(100).max(599).optional(),
+    landing_screenshot_path: OptionalTrimmedString,
+    capture_error: OptionalTrimmedString,
+    platform_hints: z.array(z.string().trim().min(1)).optional(),
+    payment_hints: z.array(z.string().trim().min(1)).optional(),
+    registrar: OptionalTrimmedString,
+    domain_age_days: z.number().int().nonnegative().optional(),
+    rdap_status: RdapStatusSchema.optional(),
+    nameservers: z.array(z.string().trim().min(1)).optional(),
+  })
+  .strict()
+  .superRefine((item, ctx) => {
+    const expectedId = `shop_${item.shop_domain}`;
+    if (item.finding_id !== expectedId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["finding_id"],
+        message: `fake_shop finding_id must be "${expectedId}"`,
+      });
+    }
+  });
+
+export type FakeShopInfringementItem = z.infer<
+  typeof FakeShopInfringementItemSchema
+>;
+
 export const InfringementItemSchema = z.discriminatedUnion("type", [
+  FakeShopInfringementItemSchema,
   MetaAdInfringementItemSchema,
   AppStoreInfringementItemSchema,
 ]);

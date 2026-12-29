@@ -24,6 +24,9 @@ export const FINDINGS_CSV_COLUMNS = [
   "review_url",
   "detected_at",
   "verdict",
+  "shop_url",
+  "shop_domain",
+  "sources",
   "ad_id",
   "page_id",
   "severity",
@@ -38,6 +41,7 @@ export const FINDINGS_CSV_COLUMNS = [
   "final_url",
   "http_status",
   "platform_hints",
+  "payment_hints",
   "registrar",
   "domain_age_days",
   "rdap_status",
@@ -112,7 +116,14 @@ function optionalText(raw: string): string | undefined {
   return unescaped.trim() === "" ? undefined : unescaped;
 }
 
+function optEsc(value: string | undefined): string {
+  return value !== undefined ? escapeSpreadsheetText(value) : "";
+}
+
 function itemToRow(item: InfringementItem): string[] {
+  const isShop = item.type === "fake_shop";
+  const isAd = item.type === "meta_ad";
+  const isSite = isShop || isAd;
   const values: Record<(typeof FINDINGS_CSV_COLUMNS)[number], string> = {
     finding_id: escapeSpreadsheetText(item.finding_id),
     type: item.type,
@@ -124,79 +135,39 @@ function itemToRow(item: InfringementItem): string[] {
     detected_at: item.detected_at,
     verdict: item.verdict,
 
-    ad_id: item.type === "meta_ad" ? `ad_${item.ad_id}` : "",
-    page_id: item.type === "meta_ad" ? `page_${item.page_id}` : "",
-    severity: item.type === "meta_ad" ? item.severity : "",
-    page_name:
-      item.type === "meta_ad" && item.page_name !== undefined
-        ? escapeSpreadsheetText(item.page_name)
-        : "",
-    ad_text:
-      item.type === "meta_ad" && item.ad_text !== undefined
-        ? escapeSpreadsheetText(item.ad_text)
-        : "",
-    eu_total_reach:
-      item.type === "meta_ad" ? formatOptionalInt(item.eu_total_reach) : "",
-    se_reach: item.type === "meta_ad" ? formatOptionalInt(item.se_reach) : "",
-    landing_url:
-      item.type === "meta_ad" && item.landing_url !== undefined
-        ? escapeSpreadsheetText(item.landing_url)
-        : "",
-    url_source:
-      item.type === "meta_ad" && item.url_source !== undefined
-        ? item.url_source
-        : "",
-    landing_url_manual:
-      item.type === "meta_ad" && item.landing_url_manual !== undefined
-        ? escapeSpreadsheetText(item.landing_url_manual)
-        : "",
-    landing_domain:
-      item.type === "meta_ad" && item.landing_domain !== undefined
-        ? escapeSpreadsheetText(item.landing_domain)
-        : "",
-    final_url:
-      item.type === "meta_ad" && item.final_url !== undefined
-        ? escapeSpreadsheetText(item.final_url)
-        : "",
-    http_status:
-      item.type === "meta_ad" ? formatOptionalInt(item.http_status) : "",
-    platform_hints:
-      item.type === "meta_ad" ? formatSemicolonList(item.platform_hints) : "",
-    registrar:
-      item.type === "meta_ad" && item.registrar !== undefined
-        ? escapeSpreadsheetText(item.registrar)
-        : "",
-    domain_age_days:
-      item.type === "meta_ad" ? formatOptionalInt(item.domain_age_days) : "",
-    rdap_status:
-      item.type === "meta_ad" && item.rdap_status !== undefined
-        ? item.rdap_status
-        : "",
-    nameservers:
-      item.type === "meta_ad" ? formatSemicolonList(item.nameservers) : "",
-    ad_screenshot_path:
-      item.type === "meta_ad" && item.ad_screenshot_path !== undefined
-        ? escapeSpreadsheetText(item.ad_screenshot_path)
-        : "",
-    landing_screenshot_path:
-      item.type === "meta_ad" && item.landing_screenshot_path !== undefined
-        ? escapeSpreadsheetText(item.landing_screenshot_path)
-        : "",
-    capture_error:
-      item.type === "meta_ad" && item.capture_error !== undefined
-        ? escapeSpreadsheetText(item.capture_error)
-        : "",
+    shop_url: isShop ? escapeSpreadsheetText(item.shop_url) : "",
+    shop_domain: isShop ? escapeSpreadsheetText(item.shop_domain) : "",
+    sources: isShop ? formatSemicolonList(item.sources) : "",
+
+    ad_id: isAd ? `ad_${item.ad_id}` : "",
+    page_id: isAd ? `page_${item.page_id}` : "",
+    severity: isAd ? item.severity : "",
+    page_name: isAd ? optEsc(item.page_name) : "",
+    ad_text: isAd ? optEsc(item.ad_text) : "",
+    eu_total_reach: isAd ? formatOptionalInt(item.eu_total_reach) : "",
+    se_reach: isAd ? formatOptionalInt(item.se_reach) : "",
+    landing_url: isAd ? optEsc(item.landing_url) : "",
+    url_source: isAd ? (item.url_source ?? "") : "",
+    landing_url_manual: isAd ? optEsc(item.landing_url_manual) : "",
+    landing_domain: isAd ? optEsc(item.landing_domain) : "",
+    final_url: isSite ? optEsc(item.final_url) : "",
+    http_status: isSite ? formatOptionalInt(item.http_status) : "",
+    platform_hints: isSite ? formatSemicolonList(item.platform_hints) : "",
+    payment_hints: isShop ? formatSemicolonList(item.payment_hints) : "",
+    registrar: isSite ? optEsc(item.registrar) : "",
+    domain_age_days: isSite ? formatOptionalInt(item.domain_age_days) : "",
+    rdap_status: isSite ? (item.rdap_status ?? "") : "",
+    nameservers: isSite ? formatSemicolonList(item.nameservers) : "",
+    ad_screenshot_path: isAd ? optEsc(item.ad_screenshot_path) : "",
+    landing_screenshot_path: isSite ? optEsc(item.landing_screenshot_path) : "",
+    capture_error: isSite ? optEsc(item.capture_error) : "",
 
     storefront: item.type === "app_store" ? item.storefront : "",
     app_id: item.type === "app_store" ? `app_${item.app_id}` : "",
-    app_name:
-      item.type === "app_store" ? escapeSpreadsheetText(item.app_name) : "",
+    app_name: item.type === "app_store" ? escapeSpreadsheetText(item.app_name) : "",
     developer_id: item.type === "app_store" ? `dev_${item.developer_id}` : "",
     rank: item.type === "app_store" ? String(item.rank) : "",
-    developer_name:
-      item.type === "app_store" && item.developer_name !== undefined
-        ? escapeSpreadsheetText(item.developer_name)
-        : "",
+    developer_name: item.type === "app_store" ? optEsc(item.developer_name) : "",
   };
 
   return FINDINGS_CSV_COLUMNS.map((col) => values[col]);
@@ -289,39 +260,18 @@ export function parseFindingsCsvContent(
     };
 
     let candidate: Record<string, unknown>;
-    if (type === "meta_ad") {
-      const adTextRaw = unescapeSpreadsheetText(raw.ad_text ?? "");
-      const euReach = parseOptionalInt(raw.eu_total_reach ?? "", "eu_total_reach", rowPrefix);
-      const seReach = parseOptionalInt(raw.se_reach ?? "", "se_reach", rowPrefix);
+    if (type === "fake_shop" || type === "meta_ad") {
       const httpStatus = parseOptionalInt(raw.http_status ?? "", "http_status", rowPrefix);
       const domainAgeDays = parseOptionalInt(raw.domain_age_days ?? "", "domain_age_days", rowPrefix);
-      const pageName = optionalText(raw.page_name ?? "");
-      const landingUrl = optionalText(raw.landing_url ?? "");
-      const urlSource = optionalText(raw.url_source ?? "")?.trim();
-      const landingUrlManual = optionalText(raw.landing_url_manual ?? "");
-      const landingDomain = optionalText(raw.landing_domain ?? "");
       const finalUrl = optionalText(raw.final_url ?? "");
       const platformHints = parseSemicolonList(raw.platform_hints ?? "");
       const registrar = optionalText(raw.registrar ?? "");
       const rdapStatus = optionalText(raw.rdap_status ?? "")?.trim();
       const nameservers = parseSemicolonList(raw.nameservers ?? "");
-      const adShot = optionalText(raw.ad_screenshot_path ?? "");
       const landingShot = optionalText(raw.landing_screenshot_path ?? "");
       const captureError = optionalText(raw.capture_error ?? "");
 
-      candidate = {
-        ...base,
-        ad_id: stripIdPrefix(raw.ad_id ?? "", "ad_"),
-        page_id: stripIdPrefix(raw.page_id ?? "", "page_"),
-        severity: unescapeSpreadsheetText(raw.severity ?? "").trim(),
-        ...(pageName !== undefined ? { page_name: pageName } : {}),
-        ...(adTextRaw !== "" ? { ad_text: adTextRaw } : {}),
-        ...(euReach !== undefined ? { eu_total_reach: euReach } : {}),
-        ...(seReach !== undefined ? { se_reach: seReach } : {}),
-        ...(landingUrl !== undefined ? { landing_url: landingUrl } : {}),
-        ...(urlSource !== undefined ? { url_source: urlSource } : {}),
-        ...(landingUrlManual !== undefined ? { landing_url_manual: landingUrlManual } : {}),
-        ...(landingDomain !== undefined ? { landing_domain: landingDomain } : {}),
+      const sharedSite = {
         ...(finalUrl !== undefined ? { final_url: finalUrl } : {}),
         ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
         ...(platformHints !== undefined ? { platform_hints: platformHints } : {}),
@@ -329,10 +279,48 @@ export function parseFindingsCsvContent(
         ...(domainAgeDays !== undefined ? { domain_age_days: domainAgeDays } : {}),
         ...(rdapStatus !== undefined ? { rdap_status: rdapStatus } : {}),
         ...(nameservers !== undefined ? { nameservers } : {}),
-        ...(adShot !== undefined ? { ad_screenshot_path: adShot } : {}),
         ...(landingShot !== undefined ? { landing_screenshot_path: landingShot } : {}),
         ...(captureError !== undefined ? { capture_error: captureError } : {}),
       };
+
+      if (type === "fake_shop") {
+        const paymentHints = parseSemicolonList(raw.payment_hints ?? "");
+        candidate = {
+          ...base,
+          ...sharedSite,
+          shop_url: unescapeSpreadsheetText(raw.shop_url ?? "").trim(),
+          shop_domain: unescapeSpreadsheetText(raw.shop_domain ?? "").trim(),
+          sources: parseSemicolonList(raw.sources ?? "") ?? [],
+          ...(paymentHints !== undefined ? { payment_hints: paymentHints } : {}),
+        };
+      } else {
+        const adTextRaw = unescapeSpreadsheetText(raw.ad_text ?? "");
+        const euReach = parseOptionalInt(raw.eu_total_reach ?? "", "eu_total_reach", rowPrefix);
+        const seReach = parseOptionalInt(raw.se_reach ?? "", "se_reach", rowPrefix);
+        const pageName = optionalText(raw.page_name ?? "");
+        const landingUrl = optionalText(raw.landing_url ?? "");
+        const urlSource = optionalText(raw.url_source ?? "")?.trim();
+        const landingUrlManual = optionalText(raw.landing_url_manual ?? "");
+        const landingDomain = optionalText(raw.landing_domain ?? "");
+        const adShot = optionalText(raw.ad_screenshot_path ?? "");
+
+        candidate = {
+          ...base,
+          ...sharedSite,
+          ad_id: stripIdPrefix(raw.ad_id ?? "", "ad_"),
+          page_id: stripIdPrefix(raw.page_id ?? "", "page_"),
+          severity: unescapeSpreadsheetText(raw.severity ?? "").trim(),
+          ...(pageName !== undefined ? { page_name: pageName } : {}),
+          ...(adTextRaw !== "" ? { ad_text: adTextRaw } : {}),
+          ...(euReach !== undefined ? { eu_total_reach: euReach } : {}),
+          ...(seReach !== undefined ? { se_reach: seReach } : {}),
+          ...(landingUrl !== undefined ? { landing_url: landingUrl } : {}),
+          ...(urlSource !== undefined ? { url_source: urlSource } : {}),
+          ...(landingUrlManual !== undefined ? { landing_url_manual: landingUrlManual } : {}),
+          ...(landingDomain !== undefined ? { landing_domain: landingDomain } : {}),
+          ...(adShot !== undefined ? { ad_screenshot_path: adShot } : {}),
+        };
+      }
     } else if (type === "app_store") {
       const devName = optionalText(raw.developer_name ?? "");
       candidate = {
@@ -408,7 +396,19 @@ export function mergeFindings(
 
     matchedKeys.add(key);
 
-    if (fresh.type === "meta_ad" && prev.type === "meta_ad") {
+    if (fresh.type === "fake_shop" && prev.type === "fake_shop") {
+      const combinedSources = Array.from(
+        new Set([...prev.sources, ...fresh.sources]),
+      );
+      merged.push(
+        InfringementItemSchema.parse({
+          ...fresh,
+          verdict: prev.verdict,
+          detected_at: prev.detected_at,
+          sources: combinedSources,
+        }),
+      );
+    } else if (fresh.type === "meta_ad" && prev.type === "meta_ad") {
       merged.push(
         InfringementItemSchema.parse({
           ...fresh,

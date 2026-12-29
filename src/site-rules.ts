@@ -1,6 +1,9 @@
 import { isIP } from "node:net";
+import { domainToASCII } from "node:url";
+import { parse as parseTld } from "tldts";
 import { isOfficialDomain } from "./flagging.ts";
-import type { InfringementItem } from "./shared/schema.ts";
+import { SHARED_HOSTS } from "./rdap.ts";
+import { AsciiDomainSchema, type InfringementItem } from "./shared/schema.ts";
 
 export type MetaAdItem = Extract<InfringementItem, { type: "meta_ad" }>;
 
@@ -115,6 +118,57 @@ export function canonicalSiteKey(rawHost: string): string {
     if (rest.includes(".") || rest === "localhost") return rest;
   }
   return host;
+}
+
+export function extractCaseDomain(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    return null;
+  }
+
+  const rawHost = normalizeHost(parsedUrl.hostname);
+  if (!rawHost || isIP(rawHost) !== 0) {
+    return null;
+  }
+
+  const asciiHost = normalizeHost(domainToASCII(rawHost));
+  if (!asciiHost || isIP(asciiHost) !== 0 || !asciiHost.includes(".")) {
+    return null;
+  }
+
+  for (const shared of SHARED_HOSTS) {
+    if (asciiHost === shared) {
+      return null;
+    }
+    if (asciiHost.endsWith(`.${shared}`)) {
+      const prefix = asciiHost.slice(0, -(shared.length + 1));
+      const labels = prefix.split(".").filter((l) => l.length > 0);
+      if (labels.length === 0) return null;
+      const candidate = `${labels[labels.length - 1]!}.${shared}`;
+      return AsciiDomainSchema.safeParse(candidate).success ? candidate : null;
+    }
+  }
+
+  const tld = parseTld(asciiHost, { allowPrivateDomains: true });
+  if (tld.isIp || !tld.domain) {
+    return null;
+  }
+
+  const caseDomain = normalizeHost(domainToASCII(tld.domain));
+  if (!caseDomain || isIP(caseDomain) !== 0) {
+    return null;
+  }
+
+  return AsciiDomainSchema.safeParse(caseDomain).success ? caseDomain : null;
 }
 
 export function isMetaHost(rawHost: string): boolean {
