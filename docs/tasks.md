@@ -5,12 +5,14 @@ The missing piece is the finder: today's scanner cannot find shops by itself.
 ## Now
 
 - [x] Finder trial: test each search method on four brands
-- [ ] **Checkpoint 1:** Mattis reviews the candidates and chooses the methods
+- [x] Checkpoint 1: name matching, `.se`/`.nu` lists, copied text and shops on the same server approved; certificate records and keyword search dropped
+- [ ] Image search test: waiting for a Google Vision key and photos from Our Place and Bee Cups
+- [ ] **Checkpoint 1C:** Mattis reviews the combined test and decides on image search and Meta ads
 - [ ] Write the finder task from the chosen methods
 - [ ] **Checkpoint 2:** Mattis reviews the full results for one brand
 - [ ] Manual takedown test with confirmed shops: see [takedown-test.md](takedown-test.md)
 
-No finder code before checkpoint 1.
+No finder code before checkpoint 1C is approved. The web app is on hold until the scanner works.
 
 ## Existing code
 
