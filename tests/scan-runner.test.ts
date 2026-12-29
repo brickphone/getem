@@ -676,9 +676,14 @@ describe("T10c scan-runner (shop-first + App Store)", () => {
       nowFn: clock.nowFn,
     });
 
-    expect(reportRes.outputText).toContain("no data");
-    expect(reportRes.outputText).not.toContain("0%");
-    expect(reportRes.outputText).not.toContain("0.0%");
+    expect(reportRes.summary.deciding.dtc_confirmed_shop.display).toBe("no data");
+    expect(reportRes.summary.deciding.app_confirmed_shop.display).toBe("no data");
+    expect(reportRes.outputText).toContain(
+      "DTC brands with confirmed fake shop: no data",
+    );
+    expect(reportRes.outputText).toContain(
+      "App brands with confirmed fake shop: no data",
+    );
     expect(reportRes.outputText).toContain("ahlens (dtc): shop_search_not_done");
     expect(reportRes.outputText).toContain("spotify (app): shop_search_not_done");
   });

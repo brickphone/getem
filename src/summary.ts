@@ -18,17 +18,14 @@ export interface BrandSummaryRow {
   brand_name: string;
   status: BrandStatus;
   incomplete_reason: string;
-  high: number;
-  medium: number;
-  low: number;
+  known_fake_warning: boolean;
+  shops: number;
+  unreviewed_shops: number;
+  confirmed_shops: number;
+  rejected_shops: number;
   app_flags: number;
-  unreviewed: number;
-  confirmed_ads: number;
-  confirmed_ads_with_reach: number;
-  confirmed_ads_reach_unknown: number;
+  unreviewed_apps: number;
   confirmed_apps: number;
-  se_reach_sum: number | undefined;
-  eu_total_reach_sum: number | undefined;
 }
 
 export interface IncompleteBrandEntry {
@@ -51,13 +48,16 @@ export interface ScanSummary {
   provisional: boolean;
   provisional_unreviewed_count: number;
   deciding: {
-    dtc_confirmed_ad_with_reach: ShareMetric;
-    dtc_confirmed_ad_reach_unknown_only: number;
-    app_confirmed_ad_with_reach: ShareMetric;
-    app_confirmed_ad_reach_unknown_only: number;
-    app_confirmed_clone: ShareMetric;
+    dtc_confirmed_shop: ShareMetric;
+    app_confirmed_shop: ShareMetric;
   };
-  reach_note: string;
+  unique_confirmed_shop_domains: number;
+  excluded_known_fake_warning_brands: number;
+  uncounted_incomplete_with_confirmed_shop: number;
+  app_store: {
+    confirmed_clone: ShareMetric;
+    failed_searches: number;
+  };
 }
 
 export const SUMMARY_CSV_COLUMNS = [
@@ -66,22 +66,15 @@ export const SUMMARY_CSV_COLUMNS = [
   "brand_name",
   "status",
   "incomplete_reason",
-  "high",
-  "medium",
-  "low",
+  "known_fake_warning",
+  "shops",
+  "unreviewed_shops",
+  "confirmed_shops",
+  "rejected_shops",
   "app_flags",
-  "unreviewed",
-  "confirmed_ads",
-  "confirmed_ads_with_reach",
-  "confirmed_ads_reach_unknown",
+  "unreviewed_apps",
   "confirmed_apps",
-  "se_reach_sum",
-  "eu_total_reach_sum",
 ] as const;
-
-// Reach sums accumulate per-ad reach totals across confirmed ads and may count the same account more than once.
-export const REACH_SUM_NOTE =
-  "Reach sums are totals across confirmed ads and may count the same account more than once.";
 
 function buildShareMetric(numerator: number, denominator: number): ShareMetric {
   if (denominator === 0) {
@@ -101,33 +94,46 @@ function buildShareMetric(numerator: number, denominator: number): ShareMetric {
   };
 }
 
-function resolveBrandScanStatus(
+function getStatusEntry(
   brandId: string,
   scanStatuses: BrandScanStatusMap,
-): { status: BrandStatus; incomplete_reason: string } {
-  const entry =
-    scanStatuses instanceof Map
-      ? scanStatuses.get(brandId)
-      : (scanStatuses as Readonly<Record<string, BrandScanStatusInput>>)[brandId];
+): BrandScanStatusInput | undefined {
+  return scanStatuses instanceof Map
+    ? scanStatuses.get(brandId)
+    : (scanStatuses as Readonly<Record<string, BrandScanStatusInput>>)[brandId];
+}
 
+function resolveBrandScanStatus(
+  entry: BrandScanStatusInput | undefined,
+): { status: BrandStatus; incomplete_reason: string; itunes_failed: boolean } {
   if (!entry) {
-    return { status: "incomplete", incomplete_reason: "not_scanned" };
+    return {
+      status: "incomplete",
+      incomplete_reason: "not_scanned",
+      itunes_failed: false,
+    };
   }
+
+  const rawReason = entry.reason?.trim() ?? "";
+  const reasonParts = rawReason
+    .split(";")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  const itunesFailed = reasonParts.includes("itunes_failed");
 
   if (entry.status === "incomplete") {
     return {
       status: "incomplete",
-      incomplete_reason: entry.reason?.trim() || "incomplete",
+      incomplete_reason: rawReason || "incomplete",
+      itunes_failed: itunesFailed,
     };
   }
 
-  return { status: "complete", incomplete_reason: "" };
-}
-
-function isProvisionalUnreviewed(item: InfringementItem): boolean {
-  if (item.verdict !== "") return false;
-  if (item.type === "fake_shop" || item.type === "app_store") return true;
-  return item.severity === "high" || item.severity === "medium";
+  return {
+    status: "complete",
+    incomplete_reason: rawReason,
+    itunes_failed: itunesFailed,
+  };
 }
 
 export function summarizeScan(
@@ -136,11 +142,16 @@ export function summarizeScan(
   scanStatuses: BrandScanStatusMap,
 ): ScanSummary {
   const findingsByBrand = new Map<string, InfringementItem[]>();
-  let provisionalUnreviewedCount = 0;
+  const confirmedShopDomains = new Set<string>();
+  let unreviewedShopCount = 0;
 
   for (const item of findings) {
-    if (isProvisionalUnreviewed(item)) {
-      provisionalUnreviewedCount += 1;
+    if (item.type === "fake_shop") {
+      if (item.verdict === "") {
+        unreviewedShopCount += 1;
+      } else if (item.verdict === "confirmed") {
+        confirmedShopDomains.add(item.shop_domain);
+      }
     }
     const list = findingsByBrand.get(item.brand_id);
     if (list) {
@@ -152,61 +163,46 @@ export function summarizeScan(
 
   const brandRows: BrandSummaryRow[] = [];
   const incompleteBrands: IncompleteBrandEntry[] = [];
+  let appStoreFailures = 0;
+  let appScannedWithSuccess = 0;
+  let appWithConfirmedClone = 0;
 
   for (const brand of brands) {
-    const { status, incomplete_reason: reason } = resolveBrandScanStatus(
-      brand.brand_id,
-      scanStatuses,
-    );
+    const entry = getStatusEntry(brand.brand_id, scanStatuses);
+    const {
+      status,
+      incomplete_reason: reason,
+      itunes_failed: itunesFailed,
+    } = resolveBrandScanStatus(entry);
     const items = findingsByBrand.get(brand.brand_id) ?? [];
 
-    let high = 0;
-    let medium = 0;
-    let low = 0;
+    let shops = 0;
+    let unreviewedShops = 0;
+    let confirmedShops = 0;
+    let rejectedShops = 0;
     let appFlags = 0;
-    let unreviewed = 0;
-    let confirmedAds = 0;
-    let confirmedAdsWithReach = 0;
-    let confirmedAdsReachUnknown = 0;
+    let unreviewedApps = 0;
     let confirmedApps = 0;
 
-    let seReachSum: number | undefined;
-    let euTotalReachSum: number | undefined;
-
     for (const item of items) {
-      if (item.verdict === "") unreviewed += 1;
-
-      if (item.type === "app_store") {
+      if (item.type === "fake_shop") {
+        shops += 1;
+        if (item.verdict === "") unreviewedShops += 1;
+        else if (item.verdict === "confirmed") confirmedShops += 1;
+        else if (item.verdict === "rejected") rejectedShops += 1;
+      } else if (item.type === "app_store") {
         appFlags += 1;
-        if (item.verdict === "confirmed") confirmedApps += 1;
-        continue;
+        if (item.verdict === "") unreviewedApps += 1;
+        else if (item.verdict === "confirmed") confirmedApps += 1;
       }
+    }
 
-      if (item.type !== "meta_ad") {
-        continue;
-      }
-
-      if (item.severity === "high") high += 1;
-      else if (item.severity === "medium") medium += 1;
-      else low += 1;
-
-      if (item.verdict === "confirmed") {
-        confirmedAds += 1;
-
-        const segmentReach =
-          brand.segment === "dtc" ? item.se_reach : item.eu_total_reach;
-        if (segmentReach === undefined) {
-          confirmedAdsReachUnknown += 1;
-        } else if (segmentReach > 0) {
-          confirmedAdsWithReach += 1;
-        }
-
-        if (item.se_reach !== undefined) {
-          seReachSum = (seReachSum ?? 0) + item.se_reach;
-        }
-        if (item.eu_total_reach !== undefined) {
-          euTotalReachSum = (euTotalReachSum ?? 0) + item.eu_total_reach;
-        }
+    if (itunesFailed) {
+      appStoreFailures += 1;
+    } else if (brand.segment === "app" && entry !== undefined) {
+      appScannedWithSuccess += 1;
+      if (confirmedApps > 0) {
+        appWithConfirmedClone += 1;
       }
     }
 
@@ -216,17 +212,14 @@ export function summarizeScan(
       brand_name: brand.brand_name,
       status,
       incomplete_reason: reason,
-      high,
-      medium,
-      low,
+      known_fake_warning: brand.known_fake_warning,
+      shops,
+      unreviewed_shops: unreviewedShops,
+      confirmed_shops: confirmedShops,
+      rejected_shops: rejectedShops,
       app_flags: appFlags,
-      unreviewed,
-      confirmed_ads: confirmedAds,
-      confirmed_ads_with_reach: confirmedAdsWithReach,
-      confirmed_ads_reach_unknown: confirmedAdsReachUnknown,
+      unreviewed_apps: unreviewedApps,
       confirmed_apps: confirmedApps,
-      se_reach_sum: seReachSum,
-      eu_total_reach_sum: euTotalReachSum,
     };
 
     brandRows.push(row);
@@ -241,46 +234,61 @@ export function summarizeScan(
     }
   }
 
-  const completeDtc = brandRows.filter(
-    (b) => b.status === "complete" && b.segment === "dtc",
+  const eligibleDtc = brandRows.filter(
+    (b) =>
+      b.status === "complete" &&
+      b.segment === "dtc" &&
+      !b.known_fake_warning,
   );
-  const completeApp = brandRows.filter(
-    (b) => b.status === "complete" && b.segment === "app",
+  const eligibleApp = brandRows.filter(
+    (b) =>
+      b.status === "complete" &&
+      b.segment === "app" &&
+      !b.known_fake_warning,
   );
 
-  const dtcWithReach = completeDtc.filter(
-    (b) => b.confirmed_ads_with_reach > 0,
+  const dtcWithConfirmedShop = eligibleDtc.filter(
+    (b) => b.confirmed_shops > 0,
   ).length;
-  const dtcUnknownReachOnly = completeDtc.filter(
-    (b) => b.confirmed_ads_with_reach === 0 && b.confirmed_ads_reach_unknown > 0,
+  const appWithConfirmedShop = eligibleApp.filter(
+    (b) => b.confirmed_shops > 0,
   ).length;
-  const appWithReach = completeApp.filter(
-    (b) => b.confirmed_ads_with_reach > 0,
+
+  const excludedKnownFakeWarning = brandRows.filter(
+    (b) => b.known_fake_warning,
   ).length;
-  const appUnknownReachOnly = completeApp.filter(
-    (b) => b.confirmed_ads_with_reach === 0 && b.confirmed_ads_reach_unknown > 0,
+  const uncountedIncompleteWithShop = brandRows.filter(
+    (b) =>
+      b.status === "incomplete" &&
+      !b.known_fake_warning &&
+      b.confirmed_shops > 0,
   ).length;
-  const appWithClone = completeApp.filter((b) => b.confirmed_apps > 0).length;
 
   return {
     brands: brandRows,
     incomplete_brands: incompleteBrands,
-    provisional: provisionalUnreviewedCount > 0,
-    provisional_unreviewed_count: provisionalUnreviewedCount,
+    provisional: unreviewedShopCount > 0,
+    provisional_unreviewed_count: unreviewedShopCount,
     deciding: {
-      dtc_confirmed_ad_with_reach: buildShareMetric(
-        dtcWithReach,
-        completeDtc.length,
+      dtc_confirmed_shop: buildShareMetric(
+        dtcWithConfirmedShop,
+        eligibleDtc.length,
       ),
-      dtc_confirmed_ad_reach_unknown_only: dtcUnknownReachOnly,
-      app_confirmed_ad_with_reach: buildShareMetric(
-        appWithReach,
-        completeApp.length,
+      app_confirmed_shop: buildShareMetric(
+        appWithConfirmedShop,
+        eligibleApp.length,
       ),
-      app_confirmed_ad_reach_unknown_only: appUnknownReachOnly,
-      app_confirmed_clone: buildShareMetric(appWithClone, completeApp.length),
     },
-    reach_note: REACH_SUM_NOTE,
+    unique_confirmed_shop_domains: confirmedShopDomains.size,
+    excluded_known_fake_warning_brands: excludedKnownFakeWarning,
+    uncounted_incomplete_with_confirmed_shop: uncountedIncompleteWithShop,
+    app_store: {
+      confirmed_clone: buildShareMetric(
+        appWithConfirmedClone,
+        appScannedWithSuccess,
+      ),
+      failed_searches: appStoreFailures,
+    },
   };
 }
 
@@ -291,17 +299,14 @@ export function serializeSummaryCsv(rows: readonly BrandSummaryRow[]): string {
     r.brand_name,
     r.status,
     r.incomplete_reason,
-    String(r.high),
-    String(r.medium),
-    String(r.low),
+    r.known_fake_warning ? "yes" : "no",
+    String(r.shops),
+    String(r.unreviewed_shops),
+    String(r.confirmed_shops),
+    String(r.rejected_shops),
     String(r.app_flags),
-    String(r.unreviewed),
-    String(r.confirmed_ads),
-    String(r.confirmed_ads_with_reach),
-    String(r.confirmed_ads_reach_unknown),
+    String(r.unreviewed_apps),
     String(r.confirmed_apps),
-    r.se_reach_sum === undefined ? "" : String(r.se_reach_sum),
-    r.eu_total_reach_sum === undefined ? "" : String(r.eu_total_reach_sum),
   ]);
   return serializeCsv(SUMMARY_CSV_COLUMNS, csvRows);
 }

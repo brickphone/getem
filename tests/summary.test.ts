@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { Brand, InfringementItem } from "../src/shared/schema.ts";
-import { serializeSummaryCsv, summarizeScan } from "../src/summary.ts";
+import {
+  SUMMARY_CSV_COLUMNS,
+  serializeSummaryCsv,
+  summarizeScan,
+} from "../src/summary.ts";
 
 const dtcA: Brand = {
   brand_id: "ahlens",
@@ -8,7 +12,7 @@ const dtcA: Brand = {
   brand_name: "Åhléns",
   search_terms: ["Åhléns"],
   official_domains: ["ahlens.se"],
-  official_fb_page_ids: ["111"],
+  official_fb_page_ids: [],
   app_store_id: undefined,
   official_developer_id: undefined,
   shop_search_done: true,
@@ -21,11 +25,24 @@ const dtcB: Brand = {
   brand_name: "ÖoB",
   search_terms: ["ÖoB"],
   official_domains: ["öob.se"],
-  official_fb_page_ids: ["222"],
+  official_fb_page_ids: [],
   app_store_id: undefined,
   official_developer_id: undefined,
   shop_search_done: true,
   known_fake_warning: false,
+};
+
+const dtcWarning: Brand = {
+  brand_id: "known-warn-dtc",
+  segment: "dtc",
+  brand_name: "Warn Brand",
+  search_terms: ["Warn"],
+  official_domains: ["warn.se"],
+  official_fb_page_ids: [],
+  app_store_id: undefined,
+  official_developer_id: undefined,
+  shop_search_done: true,
+  known_fake_warning: true,
 };
 
 const dtcIncomplete: Brand = {
@@ -34,7 +51,7 @@ const dtcIncomplete: Brand = {
   brand_name: "KappAhl",
   search_terms: ["KappAhl"],
   official_domains: ["kappahl.com"],
-  official_fb_page_ids: ["333"],
+  official_fb_page_ids: [],
   app_store_id: undefined,
   official_developer_id: undefined,
   shop_search_done: false,
@@ -47,7 +64,7 @@ const appA: Brand = {
   brand_name: "Spotify",
   search_terms: ["Spotify"],
   official_domains: ["spotify.com"],
-  official_fb_page_ids: ["444"],
+  official_fb_page_ids: [],
   app_store_id: "324684580",
   official_developer_id: "324684583",
   shop_search_done: true,
@@ -60,30 +77,31 @@ const appB: Brand = {
   brand_name: "Klarna",
   search_terms: ["Klarna"],
   official_domains: ["klarna.com"],
-  official_fb_page_ids: ["555"],
+  official_fb_page_ids: [],
   app_store_id: "1115120118",
   official_developer_id: "521258124",
   shop_search_done: true,
   known_fake_warning: false,
 };
 
-function makeAd(
-  overrides: Partial<Extract<InfringementItem, { type: "meta_ad" }>>,
-): Extract<InfringementItem, { type: "meta_ad" }> {
-  const adId = overrides.ad_id ?? "1001";
+function makeShop(
+  overrides: Partial<Extract<InfringementItem, { type: "fake_shop" }>>,
+): Extract<InfringementItem, { type: "fake_shop" }> {
+  const domain = overrides.shop_domain ?? "fake-ahlens.se";
+  const url = overrides.shop_url ?? `https://${domain}/rea`;
   return {
-    finding_id: `ad_${adId}`,
-    type: "meta_ad",
+    finding_id: `shop_${domain}`,
+    type: "fake_shop",
     brand_id: "ahlens",
     segment: "dtc",
     brand_name: "Åhléns",
-    flag_reason: "page_name_match:Åhléns",
-    review_url: `https://www.facebook.com/ads/library/?id=${adId}`,
-    detected_at: "2026-12-21T15:00:00.000Z",
+    flag_reason: "source:google",
+    review_url: url,
+    detected_at: "2026-12-29T10:00:00.000Z",
     verdict: "confirmed",
-    ad_id: adId,
-    page_id: "999",
-    severity: "high",
+    shop_url: url,
+    shop_domain: domain,
+    sources: ["google"],
     ...overrides,
   };
 }
@@ -101,7 +119,7 @@ function makeApp(
     brand_name: "Spotify",
     flag_reason: "app_name_match:Spotify",
     review_url: `https://apps.apple.com/${storefront}/app/id${appId}`,
-    detected_at: "2026-12-21T15:00:00.000Z",
+    detected_at: "2026-12-29T10:00:00.000Z",
     verdict: "confirmed",
     storefront,
     app_id: appId,
@@ -112,197 +130,147 @@ function makeApp(
   };
 }
 
-describe("T7a pure scan summary", () => {
-  test("distinguishes blank reach vs 0 reach, sums confirmed ads only, and computes deciding shares over complete brands", () => {
+describe("T10d pure shop-first scan summary", () => {
+  test("counts one shop copying two brands as one unique shop and two affected brands, excludes known_fake_warning and incomplete brands, and keeps App Store clones outside the main number", () => {
     const findings: InfringementItem[] = [
-      // dtcA: 1 confirmed ad with se_reach = 500, 1 confirmed ad with blank se_reach, 1 rejected ad with huge reach (must not be summed!), 1 unreviewed low ad
-      makeAd({ brand_id: "ahlens", ad_id: "1", severity: "high", verdict: "confirmed", se_reach: 500, eu_total_reach: 1200 }),
-      makeAd({ brand_id: "ahlens", ad_id: "2", severity: "medium", verdict: "confirmed", se_reach: undefined, eu_total_reach: 300 }),
-      makeAd({ brand_id: "ahlens", ad_id: "3", severity: "high", verdict: "rejected", se_reach: 99999, eu_total_reach: 99999 }),
-      makeAd({ brand_id: "ahlens", ad_id: "4", severity: "low", verdict: "", se_reach: 1000 }),
-
-      // dtcB: 1 confirmed ad with explicit se_reach = 0 (NOT with_reach, NOT unknown, sum = 0!)
-      makeAd({ brand_id: "oob-se", brand_name: "ÖoB", ad_id: "5", severity: "high", verdict: "confirmed", se_reach: 0, eu_total_reach: undefined }),
-
-      // dtcIncomplete: confirmed ad with reach, but brand is incomplete -> excluded from deciding denominator & numerator!
-      makeAd({ brand_id: "kappahl", brand_name: "KappAhl", ad_id: "6", severity: "high", verdict: "confirmed", se_reach: 800, eu_total_reach: 800 }),
-
-      // appA (Spotify): confirmed ad with eu_total_reach = 2000 (se_reach blank -> still counts as with_reach for app!) + confirmed app clone
-      makeAd({ brand_id: "spotify", segment: "app", brand_name: "Spotify", ad_id: "7", severity: "high", verdict: "confirmed", se_reach: undefined, eu_total_reach: 2000 }),
-      makeApp({ brand_id: "spotify", app_id: "7001", verdict: "confirmed" }),
-
-      // appB (Klarna): confirmed ad with blank eu_total_reach -> reach unknown (sum blank!), rejected app clone
-      makeAd({ brand_id: "klarna", segment: "app", brand_name: "Klarna", ad_id: "8", severity: "medium", verdict: "confirmed", se_reach: undefined, eu_total_reach: undefined }),
-      makeApp({ brand_id: "klarna", brand_name: "Klarna", app_id: "7002", verdict: "rejected" }),
+      // One shared fake shop copying both dtcA and dtcB -> 1 unique domain, 2 affected brands
+      makeShop({
+        brand_id: "ahlens",
+        brand_name: "Åhléns",
+        shop_domain: "shared-scam.se",
+        verdict: "confirmed",
+      }),
+      makeShop({
+        brand_id: "oob-se",
+        brand_name: "ÖoB",
+        shop_domain: "shared-scam.se",
+        verdict: "confirmed",
+      }),
+      // Rejected shop on dtcB does not count
+      makeShop({
+        brand_id: "oob-se",
+        brand_name: "ÖoB",
+        shop_domain: "rejected-shop.se",
+        verdict: "rejected",
+      }),
+      // Confirmed shop on known_fake_warning brand -> unique domain counts, brand excluded from main share
+      makeShop({
+        brand_id: "known-warn-dtc",
+        brand_name: "Warn Brand",
+        shop_domain: "warn-scam.se",
+        verdict: "confirmed",
+      }),
+      // Confirmed shop on incomplete brand -> counted in uncounted_incomplete_with_confirmed_shop, not main share
+      makeShop({
+        brand_id: "kappahl",
+        brand_name: "KappAhl",
+        shop_domain: "incomplete-scam.se",
+        verdict: "confirmed",
+      }),
+      // App brand with confirmed App Store clone ONLY (no confirmed fake_shop) -> 0 affected brands in main number!
+      makeApp({
+        brand_id: "spotify",
+        brand_name: "Spotify",
+        app_id: "7001",
+        verdict: "confirmed",
+      }),
     ];
 
     const summary = summarizeScan(
-      [dtcA, dtcB, dtcIncomplete, appA, appB],
+      [dtcA, dtcB, dtcWarning, dtcIncomplete, appA, appB],
       findings,
       {
-        ahlens: { status: "complete" },
-        "oob-se": { status: "complete" },
-        kappahl: { status: "incomplete", reason: "meta_rate_limited" },
-        spotify: { status: "complete" },
-        klarna: { status: "complete" },
+        ahlens: { status: "complete", reason: "" },
+        "oob-se": { status: "complete", reason: "" },
+        "known-warn-dtc": { status: "complete", reason: "" },
+        kappahl: { status: "incomplete", reason: "shop_search_not_done" },
+        spotify: { status: "complete", reason: "" },
+        klarna: { status: "complete", reason: "itunes_failed" },
       },
     );
 
-    // Only a Low finding is unreviewed -> NOT provisional!
     expect(summary.provisional).toBe(false);
     expect(summary.provisional_unreviewed_count).toBe(0);
-    expect(summary.reach_note.toLowerCase()).not.toContain("unique people");
 
-    // Incomplete brands listed separately
-    expect(summary.incomplete_brands).toEqual([
-      {
-        brand_id: "kappahl",
-        segment: "dtc",
-        brand_name: "KappAhl",
-        incomplete_reason: "meta_rate_limited",
-      },
-    ]);
-
-    // dtcA checks
-    const rowAhlens = summary.brands.find((b) => b.brand_id === "ahlens")!;
-    expect(rowAhlens).toEqual({
-      brand_id: "ahlens",
-      segment: "dtc",
-      brand_name: "Åhléns",
-      status: "complete",
-      incomplete_reason: "",
-      high: 2,
-      medium: 1,
-      low: 1,
-      app_flags: 0,
-      unreviewed: 1,
-      confirmed_ads: 2,
-      confirmed_ads_with_reach: 1,
-      confirmed_ads_reach_unknown: 1,
-      confirmed_apps: 0,
-      se_reach_sum: 500,
-      eu_total_reach_sum: 1500,
-    });
-
-    // dtcB: explicit 0 reach vs blank reach
-    const rowOob = summary.brands.find((b) => b.brand_id === "oob-se")!;
-    expect(rowOob.confirmed_ads).toBe(1);
-    expect(rowOob.confirmed_ads_with_reach).toBe(0);
-    expect(rowOob.confirmed_ads_reach_unknown).toBe(0);
-    expect(rowOob.se_reach_sum).toBe(0);
-    expect(rowOob.eu_total_reach_sum).toBeUndefined();
-
-    // appB: blank eu_total_reach -> unknown = 1, sum = undefined (blank, NOT 0!)
-    const rowKlarna = summary.brands.find((b) => b.brand_id === "klarna")!;
-    expect(rowKlarna.confirmed_ads).toBe(1);
-    expect(rowKlarna.confirmed_ads_with_reach).toBe(0);
-    expect(rowKlarna.confirmed_ads_reach_unknown).toBe(1);
-    expect(rowKlarna.se_reach_sum).toBeUndefined();
-    expect(rowKlarna.eu_total_reach_sum).toBeUndefined();
-
-    // Deciding numbers (complete brands only: 2 dtc, 2 app)
-    expect(summary.deciding.dtc_confirmed_ad_with_reach).toEqual({
-      numerator: 1,
+    // Main numbers: eligible complete DTC = 2 (dtcA, dtcB), both affected -> 2/2 (100.0%)
+    expect(summary.deciding.dtc_confirmed_shop).toEqual({
+      numerator: 2,
       denominator: 2,
-      share: 0.5,
-      display: "1/2 (50.0%)",
-    });
-    expect(summary.deciding.app_confirmed_ad_with_reach).toEqual({
-      numerator: 1,
-      denominator: 2,
-      share: 0.5,
-      display: "1/2 (50.0%)",
-    });
-    expect(summary.deciding.app_confirmed_clone).toEqual({
-      numerator: 1,
-      denominator: 2,
-      share: 0.5,
-      display: "1/2 (50.0%)",
-    });
-
-    // Summary CSV renders explicit 0 as "0" and unknown as ""
-    const csv = serializeSummaryCsv(summary.brands);
-    expect(csv).toContain("oob-se,dtc,ÖoB,complete,,1,0,0,0,0,1,0,0,0,0,\n");
-    expect(csv).toContain("klarna,app,Klarna,complete,,0,1,0,1,0,1,0,1,0,,\n");
-  });
-
-  test("marks summary provisional if any High, Medium, or app finding is unreviewed", () => {
-    const withUnreviewedMedium = summarizeScan(
-      [dtcA],
-      [makeAd({ severity: "medium", verdict: "" })],
-      { ahlens: { status: "complete" } },
-    );
-    expect(withUnreviewedMedium.provisional).toBe(true);
-    expect(withUnreviewedMedium.provisional_unreviewed_count).toBe(1);
-
-    const withUnreviewedApp = summarizeScan(
-      [appA],
-      [makeApp({ verdict: "" })],
-      { spotify: { status: "complete" } },
-    );
-    expect(withUnreviewedApp.provisional).toBe(true);
-    expect(withUnreviewedApp.provisional_unreviewed_count).toBe(1);
-
-    const withOnlyUnreviewedLow = summarizeScan(
-      [dtcA],
-      [makeAd({ severity: "low", verdict: "" })],
-      { ahlens: { status: "complete" } },
-    );
-    expect(withOnlyUnreviewedLow.provisional).toBe(false);
-  });
-
-  test('brand with no explicit status is incomplete with reason "not_scanned" and never counts as complete', () => {
-    const summary = summarizeScan(
-      [dtcA, dtcB],
-      [makeAd({ brand_id: "ahlens", verdict: "confirmed", se_reach: 500 })],
-      { ahlens: { status: "complete" } }, // oob-se omitted -> not_scanned
-    );
-
-    const rowOob = summary.brands.find((b) => b.brand_id === "oob-se")!;
-    expect(rowOob.status).toBe("incomplete");
-    expect(rowOob.incomplete_reason).toBe("not_scanned");
-    expect(summary.incomplete_brands).toEqual([
-      {
-        brand_id: "oob-se",
-        segment: "dtc",
-        brand_name: "ÖoB",
-        incomplete_reason: "not_scanned",
-      },
-    ]);
-    // Denominator is 1 (only ahlens is complete), NOT 2!
-    expect(summary.deciding.dtc_confirmed_ad_with_reach).toEqual({
-      numerator: 1,
-      denominator: 1,
       share: 1,
-      display: "1/1 (100.0%)",
+      display: "2/2 (100.0%)",
     });
+    // Eligible complete App = 2 (spotify, klarna), 0 have confirmed fake_shop (clone does not count!) -> 0/2 (0.0%)
+    expect(summary.deciding.app_confirmed_shop).toEqual({
+      numerator: 0,
+      denominator: 2,
+      share: 0,
+      display: "0/2 (0.0%)",
+    });
+
+    // Unique confirmed shop domains: shared-scam.se, warn-scam.se, incomplete-scam.se -> 3
+    expect(summary.unique_confirmed_shop_domains).toBe(3);
+    expect(summary.excluded_known_fake_warning_brands).toBe(1);
+    expect(summary.uncounted_incomplete_with_confirmed_shop).toBe(1);
+
+    // App Store detail line (klarna failed iTunes -> denominator is 1, failures = 1)
+    expect(summary.app_store).toEqual({
+      confirmed_clone: {
+        numerator: 1,
+        denominator: 1,
+        share: 1,
+        display: "1/1 (100.0%)",
+      },
+      failed_searches: 1,
+    });
+
+    // Summary CSV has shop columns and zero ad/reach columns
+    const csv = serializeSummaryCsv(summary.brands);
+    const header = csv.split("\n")[0];
+    expect(header).toBe(SUMMARY_CSV_COLUMNS.join(","));
+    expect(header).not.toContain("reach");
+    expect(header).not.toContain("confirmed_ads");
+    expect(csv).toContain("ahlens,dtc,Åhléns,complete,,no,1,0,1,0,0,0,0\n");
+    expect(csv).toContain("known-warn-dtc,dtc,Warn Brand,complete,,yes,1,0,1,0,0,0,0\n");
   });
 
-  test('returns "no data" (never 0%) when there are no complete brands in a segment', () => {
+  test("marks summary PROVISIONAL when any fake_shop is unreviewed", () => {
+    const withUnreviewedShop = summarizeScan(
+      [dtcA],
+      [makeShop({ verdict: "" })],
+      { ahlens: { status: "complete", reason: "" } },
+    );
+    expect(withUnreviewedShop.provisional).toBe(true);
+    expect(withUnreviewedShop.provisional_unreviewed_count).toBe(1);
+  });
+
+  test('brand with no explicit status is incomplete ("not_scanned") and returns "no data" (never 0%) when no eligible complete brands exist', () => {
     const summary = summarizeScan(
-      [dtcIncomplete],
+      [dtcIncomplete, dtcWarning],
       [],
-      { kappahl: { status: "incomplete", reason: "meta_failed" } },
+      { "known-warn-dtc": { status: "complete", reason: "" } },
     );
 
-    expect(summary.deciding.dtc_confirmed_ad_with_reach).toEqual({
+    const kappahlRow = summary.brands.find((b) => b.brand_id === "kappahl")!;
+    expect(kappahlRow.status).toBe("incomplete");
+    expect(kappahlRow.incomplete_reason).toBe("not_scanned");
+
+    expect(summary.deciding.dtc_confirmed_shop).toEqual({
       numerator: 0,
       denominator: 0,
       share: null,
       display: "no data",
     });
-    expect(summary.deciding.app_confirmed_ad_with_reach).toEqual({
+    expect(summary.deciding.app_confirmed_shop).toEqual({
       numerator: 0,
       denominator: 0,
       share: null,
       display: "no data",
     });
-    expect(summary.deciding.app_confirmed_clone).toEqual({
+    expect(summary.app_store.confirmed_clone).toEqual({
       numerator: 0,
       denominator: 0,
       share: null,
       display: "no data",
     });
-    expect(summary.incomplete_brands).toHaveLength(1);
   });
 });
