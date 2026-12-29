@@ -726,4 +726,216 @@ describe("T7b scan-runner (App Store wiring)", () => {
     expect(reportRes.outputText).toContain("ahlens (dtc): meta_not_scanned");
     expect(reportRes.outputText).toContain("spotify (app): meta_not_scanned");
   });
+
+  test("per-source carry-over: drops unreviewed app_store row once official_developer_id excludes it, keeps confirmed app_store row, keeps unreviewed app_store row when one storefront fails, and keeps unreviewed meta_ad in all cases", async () => {
+    const officialAppResult: ItunesAppResult = {
+      trackId: 90100,
+      trackName: "Länsförsäkringar",
+      trackViewUrl: "https://apps.apple.com/se/app/id90100",
+      artistId: 20001,
+      sellerName: "Länsförsäkringar AB",
+    };
+
+    const unreviewedMetaAd = makeAd({
+      brand_id: "lansforsakringar",
+      segment: "app",
+      brand_name: "Länsförsäkringar",
+      ad_id: "9101",
+      verdict: "",
+    });
+
+    // Case 1: unreviewed app row -> official_developer_id added & iTunes succeeds -> app row is dropped, meta_ad stays
+    {
+      const ws = makeWorkspace();
+      const clock = createFakeClock();
+      const logger = createLogger({ silent: true });
+
+      // Initial scan without official_developer_id flags trackId 90100
+      writeBrandsFixture(ws.brandsPath, [
+        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,",
+      ]);
+      writeFindingsCsv(ws.findingsPath, [unreviewedMetaAd]);
+
+      const fetchFn: FetchLike = async () => jsonResponse([officialAppResult]);
+
+      await runScan({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        rawDir: ws.rawDir,
+        storefronts: ["se"],
+        fetchFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+      });
+
+      const afterFirst = readFindingsCsv(ws.findingsPath);
+      expect(afterFirst.map((f) => f.finding_id).sort()).toEqual([
+        "ad_9101",
+        "app_se_90100",
+      ]);
+
+      // Now add official_developer_id=20001 and rerun -> unreviewed app row must be gone, meta_ad stays
+      writeBrandsFixture(ws.brandsPath, [
+        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,20001",
+      ]);
+      await runScan({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        rawDir: ws.rawDir,
+        storefronts: ["se"],
+        fetchFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+      });
+
+      const afterSecond = readFindingsCsv(ws.findingsPath);
+      expect(afterSecond.map((f) => f.finding_id)).toEqual(["ad_9101"]);
+
+      // Unchanged rerun with later clock -> zero fetch calls and byte-identical outputs
+      const findingsBefore = readFileSync(ws.findingsPath, "utf8");
+      const statusBefore = readFileSync(ws.scanStatusPath, "utf8");
+      clock.setTime("2026-12-23T12:00:00.000Z");
+      let fetchCalls = 0;
+      await runScan({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        rawDir: ws.rawDir,
+        storefronts: ["se"],
+        fetchFn: async () => {
+          fetchCalls += 1;
+          return jsonResponse([officialAppResult]);
+        },
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+      });
+      expect(fetchCalls).toBe(0);
+      expect(readFileSync(ws.findingsPath, "utf8")).toBe(findingsBefore);
+      expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(statusBefore);
+    }
+
+    // Case 2: confirmed app row -> official_developer_id added & iTunes succeeds -> confirmed row stays with verdict, meta_ad stays
+    {
+      const ws = makeWorkspace();
+      const clock = createFakeClock();
+      const logger = createLogger({ silent: true });
+
+      writeBrandsFixture(ws.brandsPath, [
+        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,20001",
+      ]);
+      const confirmedApp = makeApp({
+        brand_id: "lansforsakringar",
+        app_id: "90100",
+        app_name: "Länsförsäkringar",
+        developer_id: "20001",
+        verdict: "confirmed",
+      });
+      writeFindingsCsv(ws.findingsPath, [confirmedApp, unreviewedMetaAd]);
+
+      let fetchCalls = 0;
+      const fetchFn: FetchLike = async () => {
+        fetchCalls += 1;
+        return jsonResponse([officialAppResult]);
+      };
+
+      await runScan({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        rawDir: ws.rawDir,
+        storefronts: ["se"],
+        fetchFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+      });
+
+      expect(fetchCalls).toBe(1);
+      const after = readFindingsCsv(ws.findingsPath);
+      expect(after.map((f) => f.finding_id).sort()).toEqual([
+        "ad_9101",
+        "app_se_90100",
+      ]);
+      const keptApp = after.find((f) => f.finding_id === "app_se_90100");
+      expect(keptApp?.verdict).toBe("confirmed");
+
+      // Unchanged rerun with later clock -> zero fetch calls and byte-identical outputs
+      const findingsBefore = readFileSync(ws.findingsPath, "utf8");
+      const statusBefore = readFileSync(ws.scanStatusPath, "utf8");
+      clock.setTime("2026-12-23T12:00:00.000Z");
+      fetchCalls = 0;
+      await runScan({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        rawDir: ws.rawDir,
+        storefronts: ["se"],
+        fetchFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+      });
+      expect(fetchCalls).toBe(0);
+      expect(readFileSync(ws.findingsPath, "utf8")).toBe(findingsBefore);
+      expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(statusBefore);
+    }
+
+    // Case 3: unreviewed app row + official_developer_id added, but one storefront fails -> unreviewed app row stays, meta_ad stays
+    {
+      const ws = makeWorkspace();
+      const clock = createFakeClock();
+      const logger = createLogger({ silent: true });
+
+      writeBrandsFixture(ws.brandsPath, [
+        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,20001",
+      ]);
+      const unreviewedApp = makeApp({
+        brand_id: "lansforsakringar",
+        storefront: "se",
+        app_id: "90100",
+        app_name: "Länsförsäkringar",
+        developer_id: "20001",
+        verdict: "",
+      });
+      writeFindingsCsv(ws.findingsPath, [unreviewedApp, unreviewedMetaAd]);
+
+      const fetchFn: FetchLike = async (input) => {
+        const url = new URL(String(input));
+        const country = url.searchParams.get("country");
+        if (country === "us") {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return jsonResponse([officialAppResult]);
+      };
+
+      await runScan({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        rawDir: ws.rawDir,
+        storefronts: ["us", "se"],
+        fetchFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+        maxAttempts: 2,
+      });
+
+      const statuses = readScanStatus(ws.scanStatusPath);
+      expect(statuses.lansforsakringar?.reason).toBe(
+        "itunes_failed; meta_not_scanned",
+      );
+
+      const after = readFindingsCsv(ws.findingsPath);
+      expect(after.map((f) => f.finding_id).sort()).toEqual([
+        "ad_9101",
+        "app_se_90100",
+      ]);
+    }
+  });
 });

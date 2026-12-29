@@ -138,6 +138,7 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
 
   const freshFindings: InfringementItem[] = [];
   const nextStatuses: ScanStatusFile = {};
+  const itunesFailedBrands = new Set<string>();
 
   for (const brand of brands) {
     let itunesFailed = false;
@@ -153,6 +154,10 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
         brand_id: brand.brand_id,
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+
+    if (itunesFailed) {
+      itunesFailedBrands.add(brand.brand_id);
     }
 
     const status = "incomplete" as const;
@@ -173,8 +178,11 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
     };
   }
 
-  // 3. Carry over existing rows for incomplete brands and brand_ids not in brands.csv
-  //    so mergeFindings never drops unreviewed rows due to an incomplete scan.
+  // 3. Carry over existing rows per source when not found again:
+  //    - unknown brand_id (not in current brands.csv): always carry over
+  //    - meta_ad: always carry over (Meta is not scanned yet)
+  //    - app_store: carry over only if iTunes failed or threw for that brand
+  //    Reviewed rows and manual data are always preserved by mergeFindings.
   const currentBrandIds = new Set(brands.map((b) => b.brand_id));
   const freshKeys = new Set(freshFindings.map(findingKey));
   const incomingFindings: InfringementItem[] = [...freshFindings];
@@ -183,11 +191,14 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
     const key = findingKey(prev);
     if (freshKeys.has(key)) continue;
 
-    const brandStatus = nextStatuses[prev.brand_id];
-    const isUnknownBrand = !currentBrandIds.has(prev.brand_id);
-    const isIncompleteBrand = !brandStatus || brandStatus.status !== "complete";
+    if (!currentBrandIds.has(prev.brand_id)) {
+      incomingFindings.push(prev);
+      continue;
+    }
 
-    if (isUnknownBrand || isIncompleteBrand) {
+    if (prev.type === "meta_ad") {
+      incomingFindings.push(prev);
+    } else if (prev.type === "app_store" && itunesFailedBrands.has(prev.brand_id)) {
       incomingFindings.push(prev);
     }
   }
