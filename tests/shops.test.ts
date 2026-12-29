@@ -10,6 +10,7 @@ import {
 } from "../src/shared/schema.ts";
 import {
   SHOPS_CSV_COLUMNS,
+  normalizeShopUrl,
   parseShopsCsvContent,
   readShopsCsv,
 } from "../src/shops.ts";
@@ -213,7 +214,42 @@ describe("T10a shops.csv input and deduplication", () => {
     expect(res.findings[0]?.finding_id).toBe("shop_fake-outlet.se");
     expect(res.findings[0]?.flag_reason).toBe("source:google");
     expect(res.skipped).toBe(12);
+    expect(res.unmatchedSkipped).toBe(1);
+    expect(res.skippedByBrand).toEqual({ ahlens: 11 });
     expect(logged.length).toBeGreaterThanOrEqual(12);
+  });
+
+  test("Fix 1: accepts scheme-less shop_url by prepending https://, rejects non-http schemes and non-domain text, and splits skippedByBrand vs unmatchedSkipped", () => {
+    expect(normalizeShopUrl("fake-b.com")).toBe("https://fake-b.com");
+    expect(normalizeShopUrl("fake-b.com/rea?x=1")).toBe("https://fake-b.com/rea?x=1");
+    expect(normalizeShopUrl("ftp://fake-b.com")).toBeNull();
+    expect(normalizeShopUrl("javascript:alert(1)")).toBeNull();
+    expect(normalizeShopUrl("not a domain")).toBeNull();
+    expect(normalizeShopUrl("/relative/path")).toBeNull();
+
+    const logger = createLogger({ silent: true });
+    const rows = [
+      "ahlens,fake-b.com,google,No scheme domain",
+      "ahlens,fake-c.com/rea,customer_tip,No scheme with path",
+      "ahlens,ftp://fake-ftp.se,google,Bad scheme",
+      "ahlens,javascript:alert(1),google,JS scheme",
+      "ahlens,notadomain,google,Not a domain",
+      "unknown-brand,fake-d.com,google,Unknown brand",
+    ];
+    const res = parseShopsCsvContent(
+      `${SHOPS_CSV_COLUMNS.join(",")}\n${rows.join("\n")}\n`,
+      [brandAhlens],
+      logger,
+      { nowFn: () => Date.parse("2026-12-29T10:00:00.000Z") },
+    );
+
+    expect(res.findings.map((f) => [f.finding_id, f.shop_url])).toEqual([
+      ["shop_fake-b.com", "https://fake-b.com"],
+      ["shop_fake-c.com", "https://fake-c.com/rea"],
+    ]);
+    expect(res.skipped).toBe(4);
+    expect(res.skippedByBrand).toEqual({ ahlens: 3 });
+    expect(res.unmatchedSkipped).toBe(1);
   });
 
   test("accepts a header-only shops.csv and rejects non-ASCII shop_domain in schema", () => {
@@ -223,7 +259,13 @@ describe("T10a shops.csv input and deduplication", () => {
       [brandAhlens],
       logger,
     );
-    expect(res).toEqual({ findings: [], skipped: 0, totalRows: 0 });
+    expect(res).toEqual({
+      findings: [],
+      skipped: 0,
+      skippedByBrand: {},
+      unmatchedSkipped: 0,
+      totalRows: 0,
+    });
 
     const invalid = FakeShopInfringementItemSchema.safeParse({
       finding_id: "shop_åhléns.se",

@@ -156,8 +156,11 @@ describe("T10d report-builder (shop-first)", () => {
     writeFindingsCsv(ws.findingsPath, findings1);
 
     const status: ScanStatusFile = {
-      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
-      spotify: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      unmatched_shop_rows: 0,
+      brands: {
+        ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+        spotify: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      },
     };
     writeScanStatus(ws.scanStatusPath, status);
 
@@ -277,7 +280,10 @@ describe("T10d report-builder (shop-first)", () => {
       }),
     ]);
     writeScanStatus(ws.scanStatusPath, {
-      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      unmatched_shop_rows: 0,
+      brands: {
+        ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      },
     });
 
     const res = buildReports({
@@ -352,12 +358,15 @@ describe("T10d report-builder (shop-first)", () => {
     writeFindingsCsv(ws.findingsPath, confirmedFindings);
 
     writeScanStatus(ws.scanStatusPath, {
-      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
-      "oob-se": { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
-      "warn-dtc": { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
-      "unsearched-dtc": { status: "incomplete", reason: "shop_search_not_done", scanned_at: "2026-12-29T10:00:00.000Z" },
-      spotify: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
-      klarna: { status: "complete", reason: "itunes_failed", scanned_at: "2026-12-29T10:00:00.000Z" },
+      unmatched_shop_rows: 0,
+      brands: {
+        ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+        "oob-se": { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+        "warn-dtc": { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+        "unsearched-dtc": { status: "incomplete", reason: "shop_search_not_done", scanned_at: "2026-12-29T10:00:00.000Z" },
+        spotify: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+        klarna: { status: "complete", reason: "itunes_failed", scanned_at: "2026-12-29T10:00:00.000Z" },
+      },
     });
 
     const res = buildReports({
@@ -403,7 +412,10 @@ describe("T10d report-builder (shop-first)", () => {
     ]);
     writeFindingsCsv(ws.findingsPath, []);
     writeScanStatus(ws.scanStatusPath, {
-      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      unmatched_shop_rows: 0,
+      brands: {
+        ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      },
     });
     const warnRes = buildReports({
       logger,
@@ -482,8 +494,11 @@ describe("T10d report-builder (shop-first)", () => {
       makeApp({ brand_id: "spotify", app_id: "501", verdict: "rejected" }),
     ]);
     writeScanStatus(ws2.scanStatusPath, {
-      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
-      spotify: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      unmatched_shop_rows: 0,
+      brands: {
+        ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+        spotify: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      },
     });
     mkdirSync(ws2.summaryCsvPath);
 
@@ -504,5 +519,37 @@ describe("T10d report-builder (shop-first)", () => {
     ]);
     expect(readFileSync(repA, "utf8")).toBe(sentinelReport);
     expect(readFileSync(repB, "utf8")).toBe(spotifyBefore);
+  });
+
+  test("Fix 1: fails cleanly if unmatched_shop_rows is missing from scan_status.json (never assumes zero)", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,,,,yes,no",
+    ]);
+    writeFindingsCsv(ws.findingsPath, []);
+    writeFileSync(
+      ws.scanStatusPath,
+      JSON.stringify({
+        brands: {
+          ahlens: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+        },
+      }),
+      "utf8",
+    );
+
+    expect(() =>
+      buildReports({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        reportsDir: ws.reportsDir,
+        summaryCsvPath: ws.summaryCsvPath,
+        baseDir: ws.root,
+      }),
+    ).toThrow(/Invalid scan status/i);
+    expect(existsSync(ws.summaryCsvPath)).toBe(false);
   });
 });

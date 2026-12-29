@@ -67,6 +67,7 @@ export interface RunScanResult {
   findingCount: number;
   skippedBrands: number;
   skippedShops: number;
+  unmatchedShopRows: number;
   findings: InfringementItem[];
   scanStatuses: ScanStatusFile;
   findingsPath: string;
@@ -85,6 +86,7 @@ export function formatScanOutput(summary: {
   findingCount: number;
   skippedBrands: number;
   skippedShops: number;
+  unmatchedShopRows: number;
 }): string {
   const lines = [
     "Scan finished:",
@@ -98,9 +100,13 @@ export function formatScanOutput(summary: {
       `WARNING: ${summary.skippedBrands} brands.csv row(s) skipped as invalid, not included in scan`,
     );
   }
-  if (summary.skippedShops > 0) {
+  if (summary.unmatchedShopRows > 0) {
     lines.push(
-      `WARNING: ${summary.skippedShops} shops.csv row(s) skipped as invalid, not included in scan`,
+      `WARNING: ${summary.unmatchedShopRows} shops.csv row(s) could not be matched to a brand`,
+    );
+  } else if (summary.skippedShops > 0) {
+    lines.push(
+      `WARNING: ${summary.skippedShops} shops.csv row(s) skipped as invalid, affected brand(s) marked incomplete`,
     );
   }
   return lines.join("\n");
@@ -147,19 +153,19 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
     throw new Error(`Shops CSV not found: ${shopsPath}`);
   }
 
-  const { findings: shopInputs, skipped: skippedShops } = readShopsCsv(
-    shopsPath,
-    brands,
-    logger,
-    { nowFn },
-  );
+  const {
+    findings: shopInputs,
+    skipped: skippedShops,
+    skippedByBrand,
+    unmatchedSkipped: unmatchedShopRows,
+  } = readShopsCsv(shopsPath, brands, logger, { nowFn });
 
   const existingFindings: InfringementItem[] = existsSync(findingsPath)
     ? readFindingsCsv(findingsPath)
     : [];
-  const existingStatuses: ScanStatusFile = existsSync(scanStatusPath)
+  const existingStatusFile: ScanStatusFile = existsSync(scanStatusPath)
     ? readScanStatus(scanStatusPath)
-    : {};
+    : { unmatched_shop_rows: 0, brands: {} };
 
   // 2. Capture shops and run App Store search one brand at a time
   const shopsByBrand = new Map<string, FakeShopInfringementItem[]>();
@@ -187,7 +193,7 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
   };
 
   const freshFindings: InfringementItem[] = [];
-  const nextStatuses: ScanStatusFile = {};
+  const nextBrandStatuses: ScanStatusFile["brands"] = {};
   const itunesFailedBrands = new Set<string>();
 
   for (const brand of brands) {
@@ -246,23 +252,22 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
       itunesFailedBrands.add(brand.brand_id);
     }
 
-    const status = brand.shop_search_done ? "complete" : "incomplete";
-    const reason =
-      status === "complete"
-        ? itunesFailed
-          ? "itunes_failed"
-          : ""
-        : itunesFailed
-          ? "itunes_failed; shop_search_not_done"
-          : "shop_search_not_done";
+    const hasSkippedShopRows = (skippedByBrand[brand.brand_id] ?? 0) > 0;
+    const status =
+      brand.shop_search_done && !hasSkippedShopRows ? "complete" : "incomplete";
+    const reasonParts: string[] = [];
+    if (itunesFailed) reasonParts.push("itunes_failed");
+    if (!brand.shop_search_done) reasonParts.push("shop_search_not_done");
+    if (hasSkippedShopRows) reasonParts.push("shop_rows_skipped");
+    const reason = reasonParts.join("; ");
 
-    const prevStatus = existingStatuses[brand.brand_id];
+    const prevStatus = existingStatusFile.brands[brand.brand_id];
     const scannedAt =
       prevStatus && prevStatus.status === status && prevStatus.reason === reason
         ? prevStatus.scanned_at
         : new Date(nowFn()).toISOString();
 
-    nextStatuses[brand.brand_id] = {
+    nextBrandStatuses[brand.brand_id] = {
       status,
       reason,
       scanned_at: scannedAt,
@@ -292,13 +297,17 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
   }
 
   // 4. Write findings.csv first, then scan_status.json
+  const nextStatusFile: ScanStatusFile = {
+    unmatched_shop_rows: unmatchedShopRows,
+    brands: nextBrandStatuses,
+  };
   const mergedFindings = mergeAndWriteFindingsCsv(
     findingsPath,
     incomingFindings,
   );
-  writeScanStatus(scanStatusPath, nextStatuses);
+  writeScanStatus(scanStatusPath, nextStatusFile);
 
-  const completeCount = Object.values(nextStatuses).filter(
+  const completeCount = Object.values(nextBrandStatuses).filter(
     (entry) => entry.status === "complete",
   ).length;
   const incompleteCount = brands.length - completeCount;
@@ -310,6 +319,7 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
     findingCount: mergedFindings.length,
     skippedBrands,
     skippedShops,
+    unmatchedShopRows,
   });
 
   return {
@@ -319,8 +329,9 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
     findingCount: mergedFindings.length,
     skippedBrands,
     skippedShops,
+    unmatchedShopRows,
     findings: mergedFindings,
-    scanStatuses: nextStatuses,
+    scanStatuses: nextStatusFile,
     findingsPath,
     scanStatusPath,
     outputText,

@@ -46,6 +46,7 @@ export interface BuildReportsResult {
   summaryCsvPath: string;
   summary: ScanSummary;
   skippedBrands: number;
+  unmatchedShopRows: number;
   outputText: string;
 }
 
@@ -175,12 +176,19 @@ function warnMissingShopScreenshots(
 export function formatReportOutput(
   summary: ScanSummary,
   skippedBrandRows = 0,
+  unmatchedShopRows = 0,
 ): string {
   const lines: string[] = [];
 
   if (skippedBrandRows > 0) {
     lines.push(
       `WARNING: ${skippedBrandRows} brands.csv row(s) skipped as invalid, not included in any number`,
+    );
+  }
+
+  if (unmatchedShopRows > 0) {
+    lines.push(
+      `WARNING: ${unmatchedShopRows} shops.csv row(s) could not be matched to a brand`,
     );
   }
 
@@ -257,7 +265,9 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
     );
   }
   const findings = readFindingsCsv(findingsPath);
-  const scanStatuses = readScanStatus(scanStatusPath);
+  const scanStatusFile = readScanStatus(scanStatusPath);
+  const scanStatuses = scanStatusFile.brands;
+  const unmatchedShopRows = scanStatusFile.unmatched_shop_rows;
 
   // 2. Inspect existing files in reportsDir (leave unrelated files alone and log them)
   const existingByBrand = scanExistingReports(reportsDir, logger);
@@ -332,7 +342,11 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
 
   const summary = summarizeScan(brands, findings, scanStatuses);
   const summaryCsvContent = serializeSummaryCsv(summary.brands);
-  const outputText = formatReportOutput(summary, skippedBrands);
+  const outputText = formatReportOutput(
+    summary,
+    skippedBrands,
+    unmatchedShopRows,
+  );
 
   // 4. Everything is validated — write brand_summary.csv first so a locked/unwritable summary leaves reports untouched
   writeFileAtomically(summaryCsvPath, summaryCsvContent);
@@ -360,6 +374,7 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
     summaryCsvPath,
     summary,
     skippedBrands,
+    unmatchedShopRows,
     outputText,
   };
 }

@@ -30,10 +30,12 @@ export const BrandScanStatusEntrySchema = z
     }
   });
 
-export const ScanStatusFileSchema = z.record(
-  BrandIdSchema,
-  BrandScanStatusEntrySchema,
-);
+export const ScanStatusFileSchema = z
+  .object({
+    unmatched_shop_rows: z.number().int().nonnegative(),
+    brands: z.record(BrandIdSchema, BrandScanStatusEntrySchema),
+  })
+  .strict();
 
 export type BrandScanStatusEntry = z.infer<typeof BrandScanStatusEntrySchema>;
 export type ScanStatusFile = z.infer<typeof ScanStatusFileSchema>;

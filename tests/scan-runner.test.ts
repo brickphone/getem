@@ -254,7 +254,7 @@ describe("T10c scan-runner (shop-first + App Store)", () => {
     expect(run1.incompleteCount).toBe(1);
     expect(run1.findingCount).toBe(2);
 
-    const statuses = readScanStatus(ws.scanStatusPath);
+    const statuses = readScanStatus(ws.scanStatusPath).brands;
     expect(statuses.ahlens?.status).toBe("complete");
     expect(statuses.ahlens?.reason).toBe("");
     expect(statuses.lansforsakringar?.status).toBe("complete");
@@ -357,7 +357,7 @@ describe("T10c scan-runner (shop-first + App Store)", () => {
       },
     });
 
-    const statuses = readScanStatus(ws.scanStatusPath);
+    const statuses = readScanStatus(ws.scanStatusPath).brands;
     // Complete brand stays complete even though iTunes failed, with visible reason
     expect(statuses["done-fail-app"]?.status).toBe("complete");
     expect(statuses["done-fail-app"]?.reason).toBe("itunes_failed");
@@ -563,10 +563,13 @@ describe("T10c scan-runner (shop-first + App Store)", () => {
     writeShopsFixture(ws.shopsPath, []);
     const badFindingsBytes = "finding_id,type\nnot-valid\n";
     const validStatus: ScanStatusFile = {
-      spotify: {
-        status: "complete",
-        reason: "",
-        scanned_at: "2026-12-29T09:00:00.000Z",
+      unmatched_shop_rows: 0,
+      brands: {
+        spotify: {
+          status: "complete",
+          reason: "",
+          scanned_at: "2026-12-29T09:00:00.000Z",
+        },
       },
     };
     writeFileSync(ws.findingsPath, badFindingsBytes, "utf8");
@@ -686,5 +689,72 @@ describe("T10c scan-runner (shop-first + App Store)", () => {
     );
     expect(reportRes.outputText).toContain("ahlens (dtc): shop_search_not_done");
     expect(reportRes.outputText).toContain("spotify (app): shop_search_not_done");
+  });
+
+  test("Fix 1: captures scheme-less fake-b.com, marks brand with skipped shop row incomplete (shop_rows_skipped) and out of main number, and prints unmatched-row warning in report", async () => {
+    const ws = makeWorkspace();
+    const clock = createFakeClock();
+    const logger = createLogger({ silent: true });
+    const fakeCapture = createFakeCapture();
+
+    writeBrandsFixture(ws.brandsPath, [
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,,,,yes,no",
+      "oob-se,dtc,ÖoB,ÖoB,öob.se,,,,yes,no",
+    ]);
+    writeShopsFixture(ws.shopsPath, [
+      // Scheme-less valid row for ahlens -> must be normalized to https://fake-b.com and captured
+      "ahlens,fake-b.com,google,No scheme",
+      // Skipped row for oob-se (invalid scheme) -> oob-se must become incomplete with shop_rows_skipped
+      "oob-se,javascript:alert(1),google,Bad url",
+      // Unmatched row (unknown brand) -> saved in scan_status.json and warned in report
+      "no-such-brand,fake-z.com,google,Unmatched",
+    ]);
+
+    const scanRes = await runScan({
+      logger,
+      brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      rawDir: ws.rawDir,
+      screenshotsDir: ws.screenshotsDir,
+      nowFn: clock.nowFn,
+      captureLandingSitesFn: fakeCapture.captureFn,
+    });
+
+    // fake-b.com was captured
+    expect(fakeCapture.getPageLoads()).toBe(1);
+    const findings = readFindingsCsv(ws.findingsPath);
+    expect(findings.map((f) => f.finding_id)).toEqual(["shop_fake-b.com"]);
+    if (findings[0]?.type === "fake_shop") {
+      expect(findings[0].shop_url).toBe("https://fake-b.com");
+      expect(findings[0].http_status).toBe(200);
+    }
+
+    // oob-se is incomplete with reason shop_rows_skipped; unmatched_shop_rows = 1
+    const statusFile = readScanStatus(ws.scanStatusPath);
+    expect(statusFile.unmatched_shop_rows).toBe(1);
+    expect(statusFile.brands.ahlens?.status).toBe("complete");
+    expect(statusFile.brands["oob-se"]?.status).toBe("incomplete");
+    expect(statusFile.brands["oob-se"]?.reason).toBe("shop_rows_skipped");
+    expect(scanRes.unmatchedShopRows).toBe(1);
+
+    // Report leaves oob-se out of the main share (denominator is 1, not 2!), lists it as incomplete, and prints the unmatched-row warning
+    const reportRes = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+      nowFn: clock.nowFn,
+    });
+
+    expect(reportRes.summary.deciding.dtc_confirmed_shop.display).toBe("0/1 (0.0%)");
+    expect(reportRes.outputText).toContain(
+      "WARNING: 1 shops.csv row(s) could not be matched to a brand",
+    );
+    expect(reportRes.outputText).toContain("oob-se (dtc): shop_rows_skipped");
   });
 });

@@ -33,7 +33,35 @@ export interface ReadShopsOptions {
 export interface ReadShopsResult {
   findings: FakeShopInfringementItem[];
   skipped: number;
+  skippedByBrand: Record<string, number>;
+  unmatchedSkipped: number;
   totalRows: number;
+}
+
+const SIMPLE_SCHEME_REGEX = /^[a-z][a-z0-9+-]*:/i;
+const ANY_HIERARCHICAL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+export function normalizeShopUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.startsWith("/")) {
+    return null;
+  }
+
+  let candidate: string;
+  if (
+    SIMPLE_SCHEME_REGEX.test(trimmed) ||
+    ANY_HIERARCHICAL_SCHEME_REGEX.test(trimmed)
+  ) {
+    if (!/^https?:\/\//i.test(trimmed)) {
+      return null;
+    }
+    candidate = trimmed;
+  } else {
+    candidate = `https://${trimmed}`;
+  }
+
+  const parsed = SafeUrlSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
 }
 
 function validateHeaders(headers: string[], sourceLabel: string): void {
@@ -105,15 +133,28 @@ export function parseShopsCsvContent(
   }
 
   const grouped = new Map<string, GroupedShop>();
+  const skippedByBrand: Record<string, number> = {};
+  const brandColIdx = headers.indexOf("brand_id");
   let skipped = 0;
+  let unmatchedSkipped = 0;
   let totalRows = 0;
+
+  function recordBrandSkip(brandId: string): void {
+    skipped += 1;
+    skippedByBrand[brandId] = (skippedByBrand[brandId] ?? 0) + 1;
+  }
+
+  function recordUnmatchedSkip(): void {
+    skipped += 1;
+    unmatchedSkipped += 1;
+  }
 
   for (let i = 1; i < records.length; i++) {
     const record = records[i]!;
     totalRows += 1;
 
     if (!record.ok) {
-      skipped += 1;
+      recordUnmatchedSkip();
       logger.warn("Skipping malformed shop CSV row", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -123,10 +164,17 @@ export function parseShopsCsvContent(
     }
 
     if (record.fields.length !== headers.length) {
-      skipped += 1;
+      const maybeBrandId =
+        brandColIdx >= 0 ? (record.fields[brandColIdx] ?? "").trim() : "";
+      if (maybeBrandId && brandsById.has(maybeBrandId)) {
+        recordBrandSkip(maybeBrandId);
+      } else {
+        recordUnmatchedSkip();
+      }
       logger.warn("Skipping shop CSV row with wrong column count", {
         source: sourceLabel,
         row: record.rowNumber,
+        brand_id: maybeBrandId || undefined,
         expectedColumns: headers.length,
         actualColumns: record.fields.length,
       });
@@ -141,7 +189,7 @@ export function parseShopsCsvContent(
     const brandId = (rawRecord.brand_id ?? "").trim();
     const brand = brandsById.get(brandId);
     if (!brand) {
-      skipped += 1;
+      recordUnmatchedSkip();
       logger.warn("Skipping shop row with unknown brand_id", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -153,7 +201,7 @@ export function parseShopsCsvContent(
     const rawSource = (rawRecord.source ?? "").trim();
     const sourceParsed = ShopSourceSchema.safeParse(rawSource);
     if (!sourceParsed.success) {
-      skipped += 1;
+      recordBrandSkip(brand.brand_id);
       logger.warn("Skipping shop row with invalid source", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -164,9 +212,9 @@ export function parseShopsCsvContent(
     }
 
     const rawUrl = (rawRecord.shop_url ?? "").trim();
-    const urlParsed = SafeUrlSchema.safeParse(rawUrl);
-    if (!urlParsed.success) {
-      skipped += 1;
+    const shopUrl = normalizeShopUrl(rawUrl);
+    if (!shopUrl) {
+      recordBrandSkip(brand.brand_id);
       logger.warn("Skipping shop row with invalid URL", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -176,12 +224,11 @@ export function parseShopsCsvContent(
       continue;
     }
 
-    const shopUrl = urlParsed.data;
     const hostname = hostFromUrl(shopUrl);
     const caseDomain = extractCaseDomain(shopUrl);
 
     if (!caseDomain || !isPublicHostname(hostname)) {
-      skipped += 1;
+      recordBrandSkip(brand.brand_id);
       logger.warn("Skipping shop row with invalid or non-public domain", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -192,7 +239,7 @@ export function parseShopsCsvContent(
     }
 
     if (isMetaHost(hostname) || isMetaHost(caseDomain)) {
-      skipped += 1;
+      recordBrandSkip(brand.brand_id);
       logger.warn("Skipping shop row pointing to Meta page", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -203,7 +250,7 @@ export function parseShopsCsvContent(
     }
 
     if (isManualOnlyHost(hostname) || isManualOnlyHost(caseDomain)) {
-      skipped += 1;
+      recordBrandSkip(brand.brand_id);
       logger.warn("Skipping shop row pointing to link shortener or app store", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -217,7 +264,7 @@ export function parseShopsCsvContent(
       isOfficialDomain(hostname, brand.official_domains) ||
       isOfficialDomain(caseDomain, brand.official_domains)
     ) {
-      skipped += 1;
+      recordBrandSkip(brand.brand_id);
       logger.warn("Skipping shop row pointing to official brand domain", {
         source: sourceLabel,
         row: record.rowNumber,
@@ -275,7 +322,7 @@ export function parseShopsCsvContent(
     );
   }
 
-  return { findings, skipped, totalRows };
+  return { findings, skipped, skippedByBrand, unmatchedSkipped, totalRows };
 }
 
 export function readShopsCsv(
