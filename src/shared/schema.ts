@@ -89,6 +89,17 @@ export const AsciiDomainSchema = z
 export const SegmentSchema = z.enum(["dtc", "app"]);
 export type Segment = z.infer<typeof SegmentSchema>;
 
+const YesNoBooleanSchema = z.preprocess((value) => {
+  if (typeof value === "boolean") return value;
+  if (value === undefined) return false;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "" || normalized === "no") return false;
+    if (normalized === "yes") return true;
+  }
+  return value;
+}, z.boolean({ message: 'Expected "yes", "no", or blank' }));
+
 export const BRANDS_CSV_COLUMNS = [
   "brand_id",
   "segment",
@@ -98,6 +109,8 @@ export const BRANDS_CSV_COLUMNS = [
   "official_fb_page_ids",
   "app_store_id",
   "official_developer_id",
+  "shop_search_done",
+  "known_fake_warning",
 ] as const;
 
 export const BrandIdSchema = z
@@ -124,6 +137,8 @@ export const BrandSchema = z
     ),
     app_store_id: OptionalDigitsOnlyId,
     official_developer_id: OptionalDigitsOnlyId,
+    shop_search_done: YesNoBooleanSchema,
+    known_fake_warning: YesNoBooleanSchema,
   })
   .strict();
 

@@ -55,7 +55,10 @@ afterEach(() => {
 });
 
 function writeBrandsFixture(brandsPath: string, rows: string[]): void {
-  const content = `${BRANDS_CSV_COLUMNS.join(",")}\n${rows.join("\n")}\n`;
+  const padded = rows.map((row) =>
+    row.split(",").length === 8 ? `${row},yes,no` : row,
+  );
+  const content = `${BRANDS_CSV_COLUMNS.join(",")}\n${padded.join("\n")}\n`;
   writeFileSync(brandsPath, content, "utf8");
 }
 

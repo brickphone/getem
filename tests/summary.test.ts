@@ -11,6 +11,8 @@ const dtcA: Brand = {
   official_fb_page_ids: ["111"],
   app_store_id: undefined,
   official_developer_id: undefined,
+  shop_search_done: true,
+  known_fake_warning: false,
 };
 
 const dtcB: Brand = {
@@ -22,6 +24,8 @@ const dtcB: Brand = {
   official_fb_page_ids: ["222"],
   app_store_id: undefined,
   official_developer_id: undefined,
+  shop_search_done: true,
+  known_fake_warning: false,
 };
 
 const dtcIncomplete: Brand = {
@@ -33,6 +37,8 @@ const dtcIncomplete: Brand = {
   official_fb_page_ids: ["333"],
   app_store_id: undefined,
   official_developer_id: undefined,
+  shop_search_done: false,
+  known_fake_warning: false,
 };
 
 const appA: Brand = {
@@ -44,6 +50,8 @@ const appA: Brand = {
   official_fb_page_ids: ["444"],
   app_store_id: "324684580",
   official_developer_id: "324684583",
+  shop_search_done: true,
+  known_fake_warning: false,
 };
 
 const appB: Brand = {
@@ -55,6 +63,8 @@ const appB: Brand = {
   official_fb_page_ids: ["555"],
   app_store_id: "1115120118",
   official_developer_id: "521258124",
+  shop_search_done: true,
+  known_fake_warning: false,
 };
 
 function makeAd(

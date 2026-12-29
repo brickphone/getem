@@ -12,7 +12,7 @@ import {
 } from "../src/shared/schema.ts";
 
 describe("brands.csv reader", () => {
-  test("parses exact fixture, preserves å/ä/ö, page IDs and segment, warns on empty page/dev IDs, skips duplicates and malformed rows", () => {
+  test("parses exact fixture, preserves å/ä/ö, page IDs, segment, and shop flags, does not warn on empty official_fb_page_ids, warns on missing dev ID, skips duplicates and malformed rows", () => {
     const logged: string[] = [];
     const logger = createLogger({
       silent: true,
@@ -36,6 +36,8 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: ["111222333", "444555666"],
       app_store_id: undefined,
       official_developer_id: undefined,
+      shop_search_done: true,
+      known_fake_warning: false,
     });
 
     // 2. App brand with digits-only string IDs preserved
@@ -48,9 +50,11 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: ["999888777"],
       app_store_id: "423625202",
       official_developer_id: "423625205",
+      shop_search_done: true,
+      known_fake_warning: true,
     });
 
-    // 3. DTC brand with empty official_fb_page_ids is kept with warning
+    // 3. DTC brand with empty official_fb_page_ids is kept WITHOUT warning; blank known_fake_warning = false
     expect(result.brands[2]).toEqual({
       brand_id: "oob-se",
       segment: "dtc",
@@ -60,9 +64,11 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: [],
       app_store_id: undefined,
       official_developer_id: undefined,
+      shop_search_done: false,
+      known_fake_warning: false,
     });
 
-    // 4. App brand with no official_developer_id is kept with warning
+    // 4. App brand with no official_developer_id is kept with warning; blank shop flags = false
     expect(result.brands[3]).toEqual({
       brand_id: "app-no-dev",
       segment: "app",
@@ -72,15 +78,15 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: ["555444333"],
       app_store_id: "123456789",
       official_developer_id: undefined,
+      shop_search_done: false,
+      known_fake_warning: false,
     });
 
-    // Warnings for kept rows
+    // Empty official_fb_page_ids must NOT produce a warning
     expect(
-      logged.some(
-        (l) =>
-          l.includes("empty official_fb_page_ids") && l.includes("oob-se"),
-      ),
-    ).toBe(true);
+      logged.some((l) => l.includes("empty official_fb_page_ids")),
+    ).toBe(false);
+    // Warning for missing official_developer_id still emitted
     expect(
       logged.some(
         (l) =>
@@ -137,7 +143,7 @@ describe("brands.csv reader", () => {
     });
 
     const header = BRANDS_CSV_COLUMNS.join(",");
-    const csv = `\uFEFF${header}\r\nforening,dtc,Föreningen ÅÄÖ,ÅÄÖ,förening.se,12345,,\r\n`;
+    const csv = `\uFEFF${header}\r\nforening,dtc,Föreningen ÅÄÖ,ÅÄÖ,förening.se,12345,,,yes,\r\n`;
     const result = parseBrandsCsvContent(csv, logger, "bom.csv");
 
     expect(result.skipped).toBe(0);
@@ -145,10 +151,12 @@ describe("brands.csv reader", () => {
     expect(result.brands[0]?.brand_name).toBe("Föreningen ÅÄÖ");
     expect(result.brands[0]?.official_domains).toEqual(["förening.se"]);
     expect(result.brands[0]?.official_fb_page_ids).toEqual(["12345"]);
+    expect(result.brands[0]?.shop_search_done).toBe(true);
+    expect(result.brands[0]?.known_fake_warning).toBe(false);
     expect(logged).toHaveLength(0);
   });
 
-  test("skips and logs rows with invalid brand_id slugs", () => {
+  test("skips and logs rows with invalid brand_id slugs or invalid yes/no flags", () => {
     const logged: string[] = [];
     const logger = createLogger({
       silent: true,
@@ -158,25 +166,25 @@ describe("brands.csv reader", () => {
     const header = BRANDS_CSV_COLUMNS.join(",");
     const csv = [
       header,
-      "valid-slug-1,app,Valid Brand,Valid,valid.se,123,100,200",
-      "UpperCase,app,Bad Upper,Bad,bad.se,123,100,200",
-      "double--hyphen,dtc,Bad Double,Bad,bad.se,123,,",
-      "has_underscore,dtc,Bad Underscore,Bad,bad.se,123,,",
-      "-leading-hyphen,dtc,Bad Leading,Bad,bad.se,123,,",
-      "trailing-hyphen-,dtc,Bad Trailing,Bad,bad.se,123,,",
-      "../escape,dtc,Bad Path,Bad,bad.se,123,,",
+      "valid-slug-1,app,Valid Brand,Valid,valid.se,123,100,200,yes,no",
+      "UpperCase,app,Bad Upper,Bad,bad.se,123,100,200,,",
+      "double--hyphen,dtc,Bad Double,Bad,bad.se,123,,,,",
+      "has_underscore,dtc,Bad Underscore,Bad,bad.se,123,,,,",
+      "-leading-hyphen,dtc,Bad Leading,Bad,bad.se,123,,,,",
+      "trailing-hyphen-,dtc,Bad Trailing,Bad,bad.se,123,,,,",
+      "../escape,dtc,Bad Path,Bad,bad.se,123,,,,",
+      "bad-flag,dtc,Bad Flag,Bad,bad.se,,,,maybe,no",
     ].join("\n");
 
     const result = parseBrandsCsvContent(csv, logger, "invalid-slugs.csv");
 
-    expect(result.totalRows).toBe(7);
+    expect(result.totalRows).toBe(8);
     expect(result.brands).toHaveLength(1);
     expect(result.brands[0]?.brand_id).toBe("valid-slug-1");
-    expect(result.skipped).toBe(6);
-    expect(logged).toHaveLength(6);
-    for (const line of logged) {
-      expect(line).toContain("brand_id must be a lowercase slug");
-    }
+    expect(result.skipped).toBe(7);
+    expect(logged).toHaveLength(7);
+    expect(logged.slice(0, 6).every((l) => l.includes("brand_id must be a lowercase slug"))).toBe(true);
+    expect(logged[6]).toContain("shop_search_done");
   });
 });
 

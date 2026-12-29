@@ -17,6 +17,8 @@ const ahlensBrand: Brand = {
   official_fb_page_ids: ["111222333"],
   app_store_id: undefined,
   official_developer_id: undefined,
+  shop_search_done: false,
+  known_fake_warning: false,
 };
 
 const lfBrand: Brand = {
@@ -28,6 +30,8 @@ const lfBrand: Brand = {
   official_fb_page_ids: ["444555666"],
   app_store_id: "423625202",
   official_developer_id: "423625205",
+  shop_search_done: false,
+  known_fake_warning: false,
 };
 
 const malmoBrand: Brand = {
@@ -39,6 +43,8 @@ const malmoBrand: Brand = {
   official_fb_page_ids: ["777888999"],
   app_store_id: undefined,
   official_developer_id: undefined,
+  shop_search_done: false,
+  known_fake_warning: false,
 };
 
 describe("T4 flagging — exclusions", () => {
@@ -415,6 +421,8 @@ describe("T4 flagging — Unicode text & domain matching edge cases", () => {
       official_fb_page_ids: ["111222333"],
       app_store_id: undefined,
       official_developer_id: undefined,
+      shop_search_done: false,
+      known_fake_warning: false,
     };
 
     expect(

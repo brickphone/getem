@@ -129,14 +129,6 @@ export function parseBrandsCsvContent(
 
     seenBrandIds.add(brand.brand_id);
 
-    if (brand.official_fb_page_ids.length === 0) {
-      logger.warn("Brand has empty official_fb_page_ids (row kept)", {
-        source: sourceLabel,
-        row: record.rowNumber,
-        brand_id: brand.brand_id,
-      });
-    }
-
     if (brand.segment === "app" && !brand.official_developer_id) {
       logger.warn("App brand has no official_developer_id (row kept)", {
         source: sourceLabel,

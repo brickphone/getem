@@ -38,6 +38,8 @@ const brandAhlens: Brand = {
   official_fb_page_ids: ["111"],
   app_store_id: undefined,
   official_developer_id: undefined,
+  shop_search_done: false,
+  known_fake_warning: false,
 };
 
 const brandOob: Brand = {
@@ -49,6 +51,8 @@ const brandOob: Brand = {
   official_fb_page_ids: [],
   app_store_id: undefined,
   official_developer_id: undefined,
+  shop_search_done: false,
+  known_fake_warning: false,
 };
 
 describe("T10a extractCaseDomain", () => {
