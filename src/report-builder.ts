@@ -172,33 +172,6 @@ function warnMissingShopScreenshots(
   }
 }
 
-function warnMissingAdScreenshots(
-  findings: readonly InfringementItem[],
-  baseDir: string,
-  logger: Logger,
-): void {
-  for (const item of findings) {
-    if (item.type !== "meta_ad") continue;
-    if (!item.ad_screenshot_path) {
-      logger.warn("Confirmed ad has no ad_screenshot_path", {
-        brand_id: item.brand_id,
-        finding_id: item.finding_id,
-      });
-      continue;
-    }
-    const resolvedPath = isAbsolute(item.ad_screenshot_path)
-      ? item.ad_screenshot_path
-      : resolve(baseDir, item.ad_screenshot_path);
-    if (!existsSync(resolvedPath)) {
-      logger.warn("Confirmed ad screenshot file does not exist", {
-        brand_id: item.brand_id,
-        finding_id: item.finding_id,
-        ad_screenshot_path: item.ad_screenshot_path,
-      });
-    }
-  }
-}
-
 export function formatReportOutput(
   summary: ScanSummary,
   skippedBrandRows = 0,
@@ -366,7 +339,6 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
 
   for (const report of finalReports) {
     warnMissingShopScreenshots(report.findings, baseDir, logger);
-    warnMissingAdScreenshots(report.findings, baseDir, logger);
   }
 
   const writtenPaths: string[] = [];

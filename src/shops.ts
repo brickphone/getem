@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { isOfficialDomain } from "./flagging.ts";
+import { isOfficialDomain } from "./domain-match.ts";
 import { parseCsvRecords } from "./shared/csv.ts";
 import type { Logger } from "./shared/logger.ts";
 import {

@@ -1,11 +1,10 @@
 import { isIP } from "node:net";
 import { domainToASCII } from "node:url";
 import { parse as parseTld } from "tldts";
-import { isOfficialDomain } from "./flagging.ts";
+import { isOfficialDomain } from "./domain-match.ts";
 import { SHARED_HOSTS } from "./rdap.ts";
 import { AsciiDomainSchema, type InfringementItem } from "./shared/schema.ts";
 
-export type MetaAdItem = Extract<InfringementItem, { type: "meta_ad" }>;
 export type FakeShopItem = Extract<InfringementItem, { type: "fake_shop" }>;
 
 export type CaptureErrorCode =
@@ -266,16 +265,11 @@ export function pickCaptureError(
 }
 
 export function resolveTargetUrl(
-  item: FakeShopItem | MetaAdItem,
+  item: FakeShopItem,
   officialDomains: readonly string[],
   allowPrivateHosts = false,
 ): TargetUrlResolution {
-  const candidate =
-    item.type === "fake_shop"
-      ? item.shop_url.trim()
-      : item.landing_url_manual?.trim() ||
-        item.landing_url?.trim() ||
-        (item.landing_domain?.trim() ? `https://${item.landing_domain.trim()}/` : "");
+  const candidate = item.shop_url.trim();
 
   if (!candidate) return { ok: false, capture_error: "no_landing_url" };
 

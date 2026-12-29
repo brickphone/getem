@@ -51,13 +51,14 @@ Read `docs/spec.md` for the spec and `docs/tasks.md` for what is open, paused or
 ```
 src/
   scan.ts, report.ts   CLI entry points
-  <feature>.ts         one job each, e.g. flagging.ts, itunes.ts
+  <feature>.ts         one job each, e.g. shops.ts, capture.ts, domain-match.ts, itunes.ts
   shared/              schema, logger, CSV input
 tests/
   <feature>.test.ts    mirrors src/
   fixtures/            small, invented or redacted samples
 docs/                  spec, tasks, API findings and decisions
-data/brands.csv        scanner input
+data/brands.csv        scanner brand input
+data/shops.csv         scanner shop input
 data/raw/              cached API responses (gitignored)
 data/output/           CSVs (gitignored)
 data/reports/          report JSON (gitignored)

@@ -273,7 +273,6 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
   //    - unknown brand_id (not in current brands.csv): always carry over
   //    - app_store: carry over only if iTunes failed or threw for that brand
   //    - fake_shop: unreviewed rows removed from shops.csv are dropped; reviewed rows survive via mergeFindings
-  //    - meta_ad: carried over until T10e removes meta_ad
   const currentBrandIds = new Set(brands.map((b) => b.brand_id));
   const freshKeys = new Set(freshFindings.map(findingKey));
   const incomingFindings: InfringementItem[] = [...freshFindings];
@@ -287,12 +286,7 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
       continue;
     }
 
-    if (prev.type === "meta_ad") {
-      incomingFindings.push(prev);
-    } else if (
-      prev.type === "app_store" &&
-      itunesFailedBrands.has(prev.brand_id)
-    ) {
+    if (prev.type === "app_store" && itunesFailedBrands.has(prev.brand_id)) {
       incomingFindings.push(prev);
     }
   }

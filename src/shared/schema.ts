@@ -151,12 +151,6 @@ export const VerdictSchema = z.preprocess((value) => {
 }, z.enum(["confirmed", "rejected", ""]));
 export type Verdict = z.infer<typeof VerdictSchema>;
 
-export const SeveritySchema = z.enum(["high", "medium", "low"]);
-export type Severity = z.infer<typeof SeveritySchema>;
-
-export const UrlSourceSchema = z.enum(["caption", "manual"]);
-export type UrlSource = z.infer<typeof UrlSourceSchema>;
-
 export const RdapStatusSchema = z.enum(["ok", "rdap_unsupported", "error"]);
 export type RdapStatus = z.infer<typeof RdapStatusSchema>;
 
@@ -183,46 +177,6 @@ const InfringementBaseFields = {
   detected_at: z.iso.datetime(),
   verdict: VerdictSchema,
 };
-
-export const MetaAdInfringementItemSchema = z
-  .object({
-    ...InfringementBaseFields,
-    type: z.literal("meta_ad"),
-    ad_id: DigitsOnlyIdSchema,
-    page_id: DigitsOnlyIdSchema,
-    severity: SeveritySchema,
-
-    // Optional meta_ad fields
-    page_name: OptionalTrimmedString,
-    ad_text: z.string().optional(),
-    eu_total_reach: z.number().int().nonnegative().optional(),
-    se_reach: z.number().int().nonnegative().optional(),
-    landing_url: OptionalSafeUrl,
-    url_source: UrlSourceSchema.optional(),
-    landing_url_manual: OptionalSafeUrl,
-    landing_domain: DomainSchema.optional(),
-    final_url: OptionalSafeUrl,
-    http_status: z.number().int().min(100).max(599).optional(),
-    platform_hints: z.array(z.string().trim().min(1)).optional(),
-    registrar: OptionalTrimmedString,
-    domain_age_days: z.number().int().nonnegative().optional(),
-    rdap_status: RdapStatusSchema.optional(),
-    nameservers: z.array(z.string().trim().min(1)).optional(),
-    ad_screenshot_path: OptionalTrimmedString,
-    landing_screenshot_path: OptionalTrimmedString,
-    capture_error: OptionalTrimmedString,
-  })
-  .strict()
-  .superRefine((item, ctx) => {
-    const expectedId = `ad_${item.ad_id}`;
-    if (item.finding_id !== expectedId) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["finding_id"],
-        message: `meta_ad finding_id must be "${expectedId}"`,
-      });
-    }
-  });
 
 export const AppStoreInfringementItemSchema = z
   .object({
@@ -292,7 +246,6 @@ export type FakeShopInfringementItem = z.infer<
 
 export const InfringementItemSchema = z.discriminatedUnion("type", [
   FakeShopInfringementItemSchema,
-  MetaAdInfringementItemSchema,
   AppStoreInfringementItemSchema,
 ]);
 
