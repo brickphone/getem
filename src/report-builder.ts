@@ -45,6 +45,7 @@ export interface BuildReportsResult {
   deletedPaths: string[];
   summaryCsvPath: string;
   summary: ScanSummary;
+  skippedBrands: number;
   outputText: string;
 }
 
@@ -169,8 +170,17 @@ function warnMissingAdScreenshots(
   }
 }
 
-export function formatReportOutput(summary: ScanSummary): string {
+export function formatReportOutput(
+  summary: ScanSummary,
+  skippedBrandRows = 0,
+): string {
   const lines: string[] = [];
+
+  if (skippedBrandRows > 0) {
+    lines.push(
+      `WARNING: ${skippedBrandRows} brands.csv row(s) skipped as invalid, not included in any number`,
+    );
+  }
 
   if (summary.provisional) {
     lines.push(
@@ -182,9 +192,19 @@ export function formatReportOutput(summary: ScanSummary): string {
   lines.push(
     `  DTC brands with confirmed ad with SE reach: ${summary.deciding.dtc_confirmed_ad_with_reach.display}`,
   );
+  if (summary.deciding.dtc_confirmed_ad_reach_unknown_only > 0) {
+    lines.push(
+      `    + ${summary.deciding.dtc_confirmed_ad_reach_unknown_only} brand(s) with confirmed ads but unknown SE reach (not counted above)`,
+    );
+  }
   lines.push(
     `  App brands with confirmed ad with EU reach: ${summary.deciding.app_confirmed_ad_with_reach.display}`,
   );
+  if (summary.deciding.app_confirmed_ad_reach_unknown_only > 0) {
+    lines.push(
+      `    + ${summary.deciding.app_confirmed_ad_reach_unknown_only} brand(s) with confirmed ads but unknown EU reach (not counted above)`,
+    );
+  }
   lines.push(
     `  App brands with confirmed App Store clone:  ${summary.deciding.app_confirmed_clone.display}`,
   );
@@ -226,7 +246,12 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
     throw new Error(`Scan status file not found: ${scanStatusPath}`);
   }
 
-  const { brands } = readBrandsCsv(brandsPath, logger);
+  const { brands, skipped: skippedBrands } = readBrandsCsv(brandsPath, logger);
+  if (brands.length === 0) {
+    throw new Error(
+      `No valid brands found in ${brandsPath} (${skippedBrands} row(s) skipped)`,
+    );
+  }
   const findings = readFindingsCsv(findingsPath);
   const scanStatuses = readScanStatus(scanStatusPath);
 
@@ -303,9 +328,11 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
 
   const summary = summarizeScan(brands, findings, scanStatuses);
   const summaryCsvContent = serializeSummaryCsv(summary.brands);
-  const outputText = formatReportOutput(summary);
+  const outputText = formatReportOutput(summary, skippedBrands);
 
-  // 4. Everything is validated — now emit screenshot warnings and apply disk changes
+  // 4. Everything is validated — write brand_summary.csv first so a locked/unwritable summary leaves reports untouched
+  writeFileAtomically(summaryCsvPath, summaryCsvContent);
+
   for (const report of finalReports) {
     warnMissingAdScreenshots(report.findings, baseDir, logger);
   }
@@ -322,14 +349,13 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
     deletedPaths.push(delPath);
   }
 
-  writeFileAtomically(summaryCsvPath, summaryCsvContent);
-
   return {
     reports: finalReports,
     writtenPaths,
     deletedPaths,
     summaryCsvPath,
     summary,
+    skippedBrands,
     outputText,
   };
 }

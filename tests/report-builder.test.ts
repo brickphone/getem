@@ -484,4 +484,272 @@ describe("T8 report-builder", () => {
     expect(summaryCsv).toContain("dtc-unscanned,dtc,DTC Oskannad,incomplete,not_scanned,");
     expect(summaryCsv).toContain("app-inc,app,App Fel,incomplete,itunes_failed,");
   });
+
+  test("prints extra unknown-reach line for complete DTC brand with blank se_reach, omits when se_reach = 0", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
+    ]);
+    writeScanStatus(ws.scanStatusPath, {
+      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-21T16:00:00.000Z" },
+    });
+
+    // Blank se_reach -> extra line shows 1
+    writeFindingsCsv(ws.findingsPath, [
+      makeAd({ brand_id: "ahlens", ad_id: "401", verdict: "confirmed", se_reach: undefined }),
+    ]);
+
+    const resUnknown = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+    });
+
+    expect(resUnknown.summary.deciding.dtc_confirmed_ad_with_reach.display).toBe("0/1 (0.0%)");
+    expect(resUnknown.summary.deciding.dtc_confirmed_ad_reach_unknown_only).toBe(1);
+    expect(resUnknown.outputText).toContain(
+      "  DTC brands with confirmed ad with SE reach: 0/1 (0.0%)\n    + 1 brand(s) with confirmed ads but unknown SE reach (not counted above)",
+    );
+
+    // Explicit se_reach = 0 -> no extra line
+    writeFindingsCsv(ws.findingsPath, [
+      makeAd({ brand_id: "ahlens", ad_id: "401", verdict: "confirmed", se_reach: 0 }),
+    ]);
+
+    const resZero = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+    });
+
+    expect(resZero.summary.deciding.dtc_confirmed_ad_with_reach.display).toBe("0/1 (0.0%)");
+    expect(resZero.summary.deciding.dtc_confirmed_ad_reach_unknown_only).toBe(0);
+    expect(resZero.outputText).not.toContain("unknown SE reach");
+  });
+
+  test("prints extra unknown-reach line for complete app brand with blank eu_total_reach", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "spotify,app,Spotify,Spotify,spotify.com,222,324684580,324684583",
+    ]);
+    writeScanStatus(ws.scanStatusPath, {
+      spotify: { status: "complete", reason: "", scanned_at: "2026-12-21T16:00:00.000Z" },
+    });
+    writeFindingsCsv(ws.findingsPath, [
+      makeAd({
+        brand_id: "spotify",
+        segment: "app",
+        brand_name: "Spotify",
+        ad_id: "402",
+        verdict: "confirmed",
+        se_reach: 500,
+        eu_total_reach: undefined,
+      }),
+    ]);
+
+    const res = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+    });
+
+    expect(res.summary.deciding.app_confirmed_ad_with_reach.display).toBe("0/1 (0.0%)");
+    expect(res.summary.deciding.app_confirmed_ad_reach_unknown_only).toBe(1);
+    expect(res.outputText).toContain(
+      "  App brands with confirmed ad with EU reach: 0/1 (0.0%)\n    + 1 brand(s) with confirmed ads but unknown EU reach (not counted above)",
+    );
+  });
+
+  test("brand with one unknown-reach ad and one ad with reach > 0 is counted in numerator and not in extra line", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
+      "kappahl,dtc,KappAhl,KappAhl,kappahl.com,333,,",
+    ]);
+    writeScanStatus(ws.scanStatusPath, {
+      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-21T16:00:00.000Z" },
+      // Incomplete brand with unknown-reach ad must not appear in extra line either
+      kappahl: { status: "incomplete", reason: "meta_failed", scanned_at: "2026-12-21T16:00:00.000Z" },
+    });
+    writeFindingsCsv(ws.findingsPath, [
+      makeAd({ brand_id: "ahlens", ad_id: "403", verdict: "confirmed", se_reach: undefined }),
+      makeAd({ brand_id: "ahlens", ad_id: "404", verdict: "confirmed", se_reach: 120 }),
+      makeAd({ brand_id: "kappahl", brand_name: "KappAhl", ad_id: "405", verdict: "confirmed", se_reach: undefined }),
+    ]);
+
+    const res = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+    });
+
+    expect(res.summary.deciding.dtc_confirmed_ad_with_reach.display).toBe("1/1 (100.0%)");
+    expect(res.summary.deciding.dtc_confirmed_ad_reach_unknown_only).toBe(0);
+    expect(res.outputText).not.toContain("unknown SE reach");
+  });
+
+  test("prints WARNING when brands.csv has skipped invalid rows", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
+      "BAD SLUG,dtc,Invalid Brand,Invalid,invalid.se,222,,",
+    ]);
+    writeFindingsCsv(ws.findingsPath, []);
+    writeScanStatus(ws.scanStatusPath, {
+      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-21T16:00:00.000Z" },
+    });
+
+    const res = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+    });
+
+    expect(res.skippedBrands).toBe(1);
+    expect(res.outputText).toContain(
+      "WARNING: 1 brands.csv row(s) skipped as invalid, not included in any number",
+    );
+  });
+
+  test("throws when brands.csv has only invalid rows, leaving reports and summary byte-identical", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "BAD SLUG,dtc,Invalid Brand,Invalid,invalid.se,222,,",
+    ]);
+    writeFindingsCsv(ws.findingsPath, []);
+    writeScanStatus(ws.scanStatusPath, {});
+
+    const sentinelReportPath = join(ws.reportsDir, "ahlens-AbCdEfGhIjKlMnOpQrStUv.json");
+    const sentinelReportBytes = JSON.stringify({
+      report_id: "ahlens-AbCdEfGhIjKlMnOpQrStUv",
+      brand_id: "ahlens",
+      brand_name: "Åhléns",
+      segment: "dtc",
+      generated_at: "2026-12-21T15:00:00.000Z",
+      findings: [makeAd({ brand_id: "ahlens", ad_id: "201", verdict: "confirmed" })],
+    });
+    const sentinelSummaryBytes = "brand_id,sentinel\n";
+    writeFileSync(sentinelReportPath, sentinelReportBytes, "utf8");
+    writeFileSync(ws.summaryCsvPath, sentinelSummaryBytes, "utf8");
+
+    expect(() =>
+      buildReports({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        reportsDir: ws.reportsDir,
+        summaryCsvPath: ws.summaryCsvPath,
+        baseDir: ws.root,
+      }),
+    ).toThrow(/No valid brands found/i);
+
+    expect(readdirSync(ws.reportsDir)).toEqual(["ahlens-AbCdEfGhIjKlMnOpQrStUv.json"]);
+    expect(readFileSync(sentinelReportPath, "utf8")).toBe(sentinelReportBytes);
+    expect(readFileSync(ws.summaryCsvPath, "utf8")).toBe(sentinelSummaryBytes);
+  });
+
+  test("writes brand_summary.csv before touching reports so an unwritable summary leaves data/reports/ byte-identical", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
+      "spotify,app,Spotify,Spotify,spotify.com,222,324684580,324684583",
+    ]);
+
+    // Existing report for ahlens (would be updated) and spotify (would be deleted)
+    const ahlensReportPath = join(ws.reportsDir, "ahlens-AbCdEfGhIjKlMnOpQrStUv.json");
+    const spotifyReportPath = join(ws.reportsDir, "spotify-ZyXwVuTsRqPoNmLkJiHgFe.json");
+    const ahlensBefore = `${JSON.stringify(
+      {
+        report_id: "ahlens-AbCdEfGhIjKlMnOpQrStUv",
+        brand_id: "ahlens",
+        brand_name: "Åhléns",
+        segment: "dtc",
+        generated_at: "2026-12-21T15:00:00.000Z",
+        findings: [makeAd({ brand_id: "ahlens", ad_id: "101", verdict: "confirmed", se_reach: 100 })],
+      },
+      null,
+      2,
+    )}\n`;
+    const spotifyBefore = `${JSON.stringify(
+      {
+        report_id: "spotify-ZyXwVuTsRqPoNmLkJiHgFe",
+        brand_id: "spotify",
+        brand_name: "Spotify",
+        segment: "app",
+        generated_at: "2026-12-21T15:00:00.000Z",
+        findings: [makeApp({ brand_id: "spotify", app_id: "501", verdict: "confirmed" })],
+      },
+      null,
+      2,
+    )}\n`;
+    writeFileSync(ahlensReportPath, ahlensBefore, "utf8");
+    writeFileSync(spotifyReportPath, spotifyBefore, "utf8");
+
+    // Findings update ahlens (adds ad_102) and reject spotify (would delete spotify report)
+    writeFindingsCsv(ws.findingsPath, [
+      makeAd({ brand_id: "ahlens", ad_id: "101", verdict: "confirmed", se_reach: 100 }),
+      makeAd({ brand_id: "ahlens", ad_id: "102", verdict: "confirmed", se_reach: 200 }),
+      makeApp({ brand_id: "spotify", app_id: "501", verdict: "rejected" }),
+    ]);
+    writeScanStatus(ws.scanStatusPath, {
+      ahlens: { status: "complete", reason: "", scanned_at: "2026-12-21T16:00:00.000Z" },
+      spotify: { status: "complete", reason: "", scanned_at: "2026-12-21T16:00:00.000Z" },
+    });
+
+    // Make summaryCsvPath an existing directory so writing it fails
+    mkdirSync(ws.summaryCsvPath);
+
+    expect(() =>
+      buildReports({
+        logger,
+        brandsPath: ws.brandsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        reportsDir: ws.reportsDir,
+        summaryCsvPath: ws.summaryCsvPath,
+        baseDir: ws.root,
+      }),
+    ).toThrow();
+
+    // data/reports/ must be completely byte-identical
+    expect(readdirSync(ws.reportsDir).sort()).toEqual([
+      "ahlens-AbCdEfGhIjKlMnOpQrStUv.json",
+      "spotify-ZyXwVuTsRqPoNmLkJiHgFe.json",
+    ]);
+    expect(readFileSync(ahlensReportPath, "utf8")).toBe(ahlensBefore);
+    expect(readFileSync(spotifyReportPath, "utf8")).toBe(spotifyBefore);
+  });
 });

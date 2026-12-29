@@ -52,7 +52,9 @@ export interface ScanSummary {
   provisional_unreviewed_count: number;
   deciding: {
     dtc_confirmed_ad_with_reach: ShareMetric;
+    dtc_confirmed_ad_reach_unknown_only: number;
     app_confirmed_ad_with_reach: ShareMetric;
+    app_confirmed_ad_reach_unknown_only: number;
     app_confirmed_clone: ShareMetric;
   };
   reach_note: string;
@@ -245,8 +247,14 @@ export function summarizeScan(
   const dtcWithReach = completeDtc.filter(
     (b) => b.confirmed_ads_with_reach > 0,
   ).length;
+  const dtcUnknownReachOnly = completeDtc.filter(
+    (b) => b.confirmed_ads_with_reach === 0 && b.confirmed_ads_reach_unknown > 0,
+  ).length;
   const appWithReach = completeApp.filter(
     (b) => b.confirmed_ads_with_reach > 0,
+  ).length;
+  const appUnknownReachOnly = completeApp.filter(
+    (b) => b.confirmed_ads_with_reach === 0 && b.confirmed_ads_reach_unknown > 0,
   ).length;
   const appWithClone = completeApp.filter((b) => b.confirmed_apps > 0).length;
 
@@ -260,10 +268,12 @@ export function summarizeScan(
         dtcWithReach,
         completeDtc.length,
       ),
+      dtc_confirmed_ad_reach_unknown_only: dtcUnknownReachOnly,
       app_confirmed_ad_with_reach: buildShareMetric(
         appWithReach,
         completeApp.length,
       ),
+      app_confirmed_ad_reach_unknown_only: appUnknownReachOnly,
       app_confirmed_clone: buildShareMetric(appWithClone, completeApp.length),
     },
     reach_note: REACH_SUM_NOTE,
