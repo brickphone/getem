@@ -2,6 +2,8 @@
 
 Verified on **2026-12-21** on Windows (T0 stays open until live authenticated Meta checks pass).
 
+> **Direction changed on 2026-12-29:** the case is now a fake shop, not an ad (see [spec.md](spec.md)). The Meta checks below are paused and only matter if Meta ads become a source. The `.se` and hosting checks are in section 5.
+
 ## Summary Status
 
 | Check | Status | Notes |
@@ -186,3 +188,19 @@ Verified on **2026-12-21** on Windows (T0 stays open until live authenticated Me
   ]
 }
 ```
+
+---
+
+## 5. Shop lookups: `.se` registrar and hosting (checked 2026-12-29)
+
+One live request each. No rate limits were tested.
+
+| Check | Result |
+| --- | --- |
+| `.se` in the IANA RDAP list (`https://data.iana.org/rdap/dns.json`) | Still not listed |
+| `.se` registry WHOIS (`whois.iis.se`, port 43, `google.se`) | **Works.** Returned `registrar`, `created`, `expires` and `nserver` |
+| IP owner through `https://rdap.org/ip/23.227.38.65` | **Works.** Returned `SHOPIFY-NET` |
+| Cloudflare address ranges (`https://www.cloudflare.com/ips-v4`) | **Works.** Plain list of ranges, usable to detect Cloudflare |
+
+- The WHOIS answer says that information passed to a third party must be passed on in its entirety, and that it must not be used to target advertising. Whether we may show the registrar in a brand report is **undecided**.
+- The "No WHOIS" decision in section 4 still applies to the current code. The draft shop-first spec proposes changing it for `.se`.
