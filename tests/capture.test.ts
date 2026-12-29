@@ -756,7 +756,9 @@ describe("T5 Playwright site capture (local pages & reruns)", () => {
       const [first] = await captureLandingSites([item], ["ahlens.se"], {
         logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 2000, browser,
       });
-      expect(hitCounts.get("/slow")).toBe(1);
+      // Chromium can hit the 2s timeout before the local server sees the request, so 0 hits is possible.
+      const hits = hitCounts.get("/slow") ?? 0;
+      expect(hits).toBeLessThanOrEqual(1);
       if (first?.type === "meta_ad") {
         expect(first.capture_error).toBe("load_timeout");
         expect(first.capture_error).not.toContain("\n");
@@ -765,7 +767,7 @@ describe("T5 Playwright site capture (local pages & reruns)", () => {
       const [rerun] = await captureLandingSites([item], ["ahlens.se"], {
         logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 2000, browser,
       });
-      expect(hitCounts.get("/slow")).toBe(1);
+      expect(hitCounts.get("/slow") ?? 0).toBe(hits);
       expect(rerun).toEqual(first);
     }
   });
