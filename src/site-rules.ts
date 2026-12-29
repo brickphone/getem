@@ -160,13 +160,18 @@ export function extractCaseDomain(rawUrl: string): string | null {
       const prefix = asciiHost.slice(0, -(shared.length + 1));
       const labels = prefix.split(".").filter((l) => l.length > 0);
       if (labels.length === 0) return null;
-      const candidate = `${labels[labels.length - 1]!}.${shared}`;
+      const shopLabel = labels[labels.length - 1]!;
+      if (shopLabel === "www") return null;
+      const candidate = `${shopLabel}.${shared}`;
       return AsciiDomainSchema.safeParse(candidate).success ? candidate : null;
     }
   }
 
   const tld = parseTld(asciiHost, { allowPrivateDomains: true });
   if (tld.isIp || !tld.domain) {
+    return null;
+  }
+  if (tld.isPrivate && tld.domainWithoutSuffix === "www") {
     return null;
   }
 

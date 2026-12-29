@@ -109,6 +109,31 @@ describe("T10a extractCaseDomain", () => {
       expect(extractCaseDomain(bad)).toBeNull();
     }
   });
+
+  test("Fix 2: gives two distinct cases on myshoplazza, mybigcommerce, myshopline, onshopbase, and bigcartel, and rejects www.<shared host>", () => {
+    for (const platform of [
+      "myshoplazza.com",
+      "mybigcommerce.com",
+      "myshopline.com",
+      "onshopbase.com",
+      "bigcartel.com",
+    ]) {
+      expect(extractCaseDomain(`https://a.${platform}/sale`)).toBe(`a.${platform}`);
+      expect(extractCaseDomain(`https://b.${platform}/sale`)).toBe(`b.${platform}`);
+      expect(extractCaseDomain(`https://www.a.${platform}/sale`)).toBe(`a.${platform}`);
+      expect(extractCaseDomain(`https://${platform}`)).toBeNull();
+      expect(extractCaseDomain(`https://www.${platform}`)).toBeNull();
+    }
+
+    // www.<shared host> rejected on other shared hosts and private suffixes too
+    expect(extractCaseDomain("https://www.myshopify.com")).toBeNull();
+    expect(extractCaseDomain("https://www.square.site")).toBeNull();
+    expect(extractCaseDomain("https://www.web.app")).toBeNull();
+
+    // Ordinary domains and .co.uk still work as before
+    expect(extractCaseDomain("https://www.fake.se")).toBe("fake.se");
+    expect(extractCaseDomain("https://a.fake.co.uk")).toBe("fake.co.uk");
+  });
 });
 
 describe("T10a shops.csv input and deduplication", () => {

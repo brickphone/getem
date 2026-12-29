@@ -12,6 +12,11 @@ const MAX_REDIRECTS = 5;
 
 export const SHARED_HOSTS = [
   "myshopify.com",
+  "myshoplazza.com",
+  "mybigcommerce.com",
+  "myshopline.com",
+  "onshopbase.com",
+  "bigcartel.com",
   "wixsite.com",
   "webflow.io",
   "vercel.app",
