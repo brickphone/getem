@@ -4,7 +4,7 @@ Question: can we get fake shops offline, and keep them offline, for brands that 
 
 ## Steps
 
-1. **Find 10 fake shops by hand.** Start with Swedish brands that publicly warn about fake sites, since they already know they have the problem.
+1. **Pick 10 confirmed fake shops** from the finder trial. Start with brands you can reach.
 2. **Email those brands** and offer free removal.
 3. **Get the LOA signed.** File nothing for a brand before this.
 4. **File by hand** and log each report.

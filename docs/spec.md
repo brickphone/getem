@@ -4,13 +4,32 @@ This replaces every earlier instruction that treats an ad as the finding.
 
 ## Service
 
-We get fake online shops taken down for the brands they copy.
+We find fake online shops that copy real brands and get them taken down.
+
+1. Mattis enters a real store's URL.
+2. The finder lists likely fake shops. **Not built yet.**
+3. Mattis marks each one as confirmed, rejected or unsure.
+4. The brand approves and signs an authorization, and Mattis files the takedowns by hand.
+5. We check that the shops stay down.
+
+Steps 3 and 4 stay manual for now.
 
 - **Case:** one fake shop, identified by its domain. Ten ads leading to one shop are one case.
-- **Sources:** Google search, customer tips, brands' own scam warnings, lookalike domains and Meta ads. No source is required.
+- **Candidate:** a shop the finder lists. It is never called fake until Mattis confirms it.
+- **Sources:** any search method. Meta ads are one way to find shops, and no source is required.
 - **Removal routes:** hosting company, shop platform (such as Shopify), domain registrar and payment provider.
 - **Success:** the shop no longer loads or can no longer sell, and stays that way for 14 days.
-- **Main number:** share of brands with at least one confirmed fake shop. Ad reach is optional extra detail.
+- **Main count:** confirmed fake shops, not ads. The share of brands with at least one is also shown.
+- **Customers:** mostly Swedish brands, but international brands are included.
+
+## Types
+
+| Type | Meaning |
+| --- | --- |
+| Copycat | Uses the brand's photos, videos or text under another name |
+| Impersonator | Pretends to be the brand |
+| Counterfeit | Sells products carrying the brand's name or logo without permission |
+| Not a case | A similar product with its own photos and name, or a genuine reseller |
 
 ## Scope
 
@@ -26,6 +45,13 @@ We get fake online shops taken down for the brands they copy.
 
 ## Order of work
 
-1. Test takedowns by hand: see [takedown-test.md](takedown-test.md). Meanwhile, the existing code is corrected to treat shops as the case.
-2. Mattis decides whether to go on.
-3. Only then are new features built. The [scanner spec](shop-first-spec-draft.md) says what is approved now and what waits.
+1. Test which search methods find fake shops. No production code.
+2. **Checkpoint 1:** Mattis reviews the candidates and chooses the methods.
+3. Build the finder with only those methods.
+4. **Checkpoint 2:** Mattis reviews the full results for one brand before any others are run.
+
+The manual [takedown test](takedown-test.md) uses the shops Mattis confirms. The [scanner spec](shop-first-spec-draft.md) describes the existing code.
+
+## Later
+
+The same flow for apps: enter an App Store link, find clones and file with Apple.

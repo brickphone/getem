@@ -1,12 +1,12 @@
 # getem
 
-We get fake online shops taken down for the brands they copy.
+We find fake online shops that copy real brands and get them taken down. Enter a store's URL, review the candidates, and file against the ones confirmed as fake.
 
 **One fake shop, identified by its domain, is one case.** A Meta ad is only one possible clue that leads to a shop. Removing ads is not our service.
 
 ## Status
 
-We are testing takedowns by hand. The scanner now follows the shop-first spec, and new features wait for the manual test.
+The scanner can check, record and count shops it is given, but **it cannot find them yet**. We are testing which search methods work before building the finder. See [Tasks](docs/tasks.md).
 
 ## Docs
 
