@@ -18,4 +18,5 @@ logs/
 *.log
 *.csv
 !data/brands.csv
+!docs/takedown-cases.template.csv
 !tests/fixtures/**/*.csv

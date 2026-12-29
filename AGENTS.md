@@ -4,10 +4,13 @@ Durable rules for anyone, human or AI, working in this repo. No task status, che
 
 ## Goal
 
-Find out whether Swedish DTC brands and global app brands have enough live fake ads, fake sites and App Store clones to support a takedown service. This is a throwaway CLI scanner that produces CSVs and evidence for manual review. Prefer the simplest code that answers the question correctly.
+We get fake online shops taken down for the brands they copy. The case is one fake shop, identified by its domain. A Meta ad is only one possible clue that leads to a shop, and removing ads is not our service. The code is a throwaway CLI scanner that produces CSVs and evidence for manual review. Prefer the simplest code that answers the question correctly.
+
+Read `docs/spec.md` for the spec and `docs/tasks.md` for what is open, paused or superseded before you start. Older code built around ads does not override the spec.
 
 ## Scope
 
+- Standalone fake shops only. Marketplace listings and ad removal are out. Keep the App Store code, but don't extend it.
 - Do not build a database, web server, UI, report page, lead capture, plugin system, Docker setup, ML or crawler.
 - Add no abstraction or dependency that the current task doesn't need.
 - Do only the task you were given. Report other problems instead of fixing them.
@@ -20,13 +23,14 @@ Find out whether Swedish DTC brands and global app brands have enough live fake 
 - Never load a Meta page with Playwright or any other automation. Use the official API only.
 - Suspected fake sites get one normal page load per hostname: no retries, clicks, forms, carts, logins, crawling or downloads.
 - No proxies, and no APK/IPA downloads.
-- Never email, report or file anything with a third party.
+- Never email, report or file anything with a third party. Mattis files by hand, and never files a copyright or trademark report without the brand's signed authorization.
 - All logging goes through `src/shared/logger.ts`, which redacts secrets.
 
 ## Data rules
 
 - `src/shared/schema.ts` is the single source of truth for data shapes. Don't rename, add or drop fields without approval.
-- Claims about Sweden use `se_reach`, never `eu_total_reach`. `se_reach` is a count of accounts, not a percentage.
+- The main number is the share of brands with at least one confirmed fake shop. Ad counts and ad reach are optional detail, never the success number.
+- If ad reach is shown for Sweden, use `se_reach`, never `eu_total_reach`. `se_reach` is a count of accounts, not a percentage.
 - Unknown is not zero. Leave missing values blank, and mark failed or incomplete brands as incomplete, never as "no fakes".
 - A caption showing an official domain never proves that an ad is official, because captions can be spoofed.
 - Reports contain only findings Mattis has marked `confirmed`. Code never sets a verdict.
@@ -52,7 +56,7 @@ src/
 tests/
   <feature>.test.ts    mirrors src/
   fixtures/            small, invented or redacted samples
-docs/                  API findings and decisions
+docs/                  spec, tasks, API findings and decisions
 data/brands.csv        scanner input
 data/raw/              cached API responses (gitignored)
 data/output/           CSVs (gitignored)
