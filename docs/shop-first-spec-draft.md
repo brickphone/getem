@@ -28,7 +28,7 @@ Add `fake_shop` in `src/shared/schema.ts` next to `app_store`, and remove `meta_
 
 No ad ID, page ID, severity or reach is needed. Only Mattis sets `verdict`.
 
-**Input:** a hand-filled `data/shops.csv` with `brand_id`, `shop_url`, `source` and `note`. The note is optional and goes into `flag_reason`. Automated search is not part of this draft.
+**Input:** a hand-filled `data/shops.csv` with `brand_id`, `shop_url`, `source` and `note`. The note is optional and goes into `flag_reason`. A `shop_url` without a scheme is accepted by prepending `https://` (`fake-b.com`, `fake-b.com/rea`), while non-`http(s)` schemes (such as `ftp:` or `javascript:`) and non-domain text are rejected. Automated search is not part of this draft.
 
 ## 2. Capture any shop URL
 
@@ -40,7 +40,8 @@ No ad ID, page ID, severity or reach is needed. Only Mattis sets `verdict`.
 ## 3. One case per domain
 
 - The case domain is the registered domain: `www.fake.se`, `shop.fake.se` and `fake.se/rea` are one case.
-- On shared hosts, the full hostname is the case: `a.myshopify.com` and `b.myshopify.com` are two cases.
+- On shared hosts (the shared-host list, including `myshopify.com`, `myshoplazza.com`, `mybigcommerce.com`, `myshopline.com`, `onshopbase.com`, `bigcartel.com`, plus `tldts` private suffixes such as `square.site` and `web.app`), each shop subdomain is its own case (`a.myshopify.com` and `b.myshopify.com` are two cases), while bare shared hosts and `www.<shared host>` are rejected.
+- Shared hosts use the same rule in domain lookup: make no RDAP request, leave registrar and domain age blank, and ignore any old cached registrar data so a platform's registrar is never attached to a shop.
 - Endings such as `.co.uk` must be handled correctly, using the Public Suffix List through the `tldts` package.
 - Finding the same shop again adds its source to the existing row. It never creates a new row or changes the verdict.
 - A shop that copies two brands gets one row per brand, because verdicts belong to a brand. Totals count it as one shop, and each brand counts as affected.
@@ -66,27 +67,27 @@ The IP owner can be a network or another proxy service rather than the company t
 
 - **Main number:** brands with at least one confirmed `fake_shop`, divided by brands checked. Show DTC and app brands separately.
 - Also show the number of confirmed shops, counted by unique domain.
-- A brand counts as checked only when `shop_search_done` is `yes` in `data/brands.csv`. Mattis sets this by hand. A missing Meta or App Store scan never makes a brand incomplete.
+- A brand counts as checked only when `shop_search_done` is `yes` in `data/brands.csv` and no `shops.csv` row for that brand was skipped as invalid. Mattis sets `shop_search_done` by hand. Any skipped row for a known brand marks it incomplete (`shop_rows_skipped`) so it never counts as "no fakes"; rows that cannot be matched to a brand are recorded in `scan_status.json` (`unmatched_shop_rows`) and warned in `bun run report`. A missing Meta or App Store scan never makes a brand incomplete.
 - "Not checked" is never shown as "no fake shops".
 - Brands with `known_fake_warning` set to `yes` in `data/brands.csv` were chosen because they warn about fakes. They are left out of the share, since they would push it up.
 - Reports list shops with screenshot, platform, host, registrar and payment provider. Warn if a confirmed shop has no screenshot.
-- App Store clones are optional detail, outside the main number. Ad numbers are removed until Meta ads become a source.
+- App Store clones are optional detail, outside the main number, with unreviewed App Store findings printed directly under the clone line (without marking the main shop number `PROVISIONAL`). Ad numbers are removed until Meta ads become a source.
 
 ## Conflicts with the existing code
 
-| Where (on `main` unless noted) | Conflict |
-| --- | --- |
-| `src/shared/schema.ts:156`, `:217` | Only ad and app findings exist, and an ad finding needs an ad ID |
-| `src/findings-csv.ts` | Shop fields are only read and written for ads |
-| `src/capture.ts:383` | Skips everything that is not a High or Medium ad |
-| `src/site-rules.ts:206` | URL checks only accept an ad row |
-| `src/site-rules.ts`, platform rules | Mixes shop platforms with payment providers in one list |
-| `src/capture.ts:396` | Caches per hostname, which is right for page loads but is not the case domain |
-| `src/rdap.ts:364` | Skips the registrar for `.se`; there is no hosting lookup at all |
-| `src/scan-runner.ts` | Marks every brand incomplete until Meta is scanned, so no brand could ever count |
-| `src/scan-runner.ts:199` (PR #2) | Carries over only known finding types, so an unreviewed `fake_shop` row would be dropped on the next scan |
-| `src/summary.ts:241` | Main numbers count brands with confirmed ads that have reach |
-| `src/report-builder.ts:152` | Checks for ad screenshots, never shop screenshots |
+| Where | Conflict | Status |
+| --- | --- | --- |
+| `src/shared/schema.ts` | Only ad and app findings existed, and an ad finding needed an ad ID | Fixed in T10 |
+| `src/findings-csv.ts` | Shop fields were only read and written for ads | Fixed in T10 |
+| `src/capture.ts` | Skipped everything that was not a High or Medium ad | Fixed in T10 |
+| `src/site-rules.ts` | URL checks only accepted an ad row | Fixed in T10 |
+| `src/site-rules.ts`, platform rules | Mixed shop platforms with payment providers in one list | Fixed in T10 |
+| `src/capture.ts` | Cached per hostname without a separate case-domain helper | Fixed in T10 |
+| `src/rdap.ts` | Skips the registrar for `.se`; there is no hosting lookup at all | Waits (sections 4 and 5) |
+| `src/scan-runner.ts` | Marked every brand incomplete until Meta was scanned | Fixed in T10 |
+| `src/scan-runner.ts` | Carried over only known finding types, dropping unreviewed `fake_shop` rows | Fixed in T10 |
+| `src/summary.ts` | Main numbers counted brands with confirmed ads that had reach | Fixed in T10 |
+| `src/report-builder.ts` | Checked for ad screenshots, never shop screenshots | Fixed in T10 |
 
 ## Decisions needed (none block T10)
 
