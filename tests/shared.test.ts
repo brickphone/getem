@@ -147,6 +147,37 @@ describe("brands.csv reader", () => {
     expect(result.brands[0]?.official_fb_page_ids).toEqual(["12345"]);
     expect(logged).toHaveLength(0);
   });
+
+  test("skips and logs rows with invalid brand_id slugs", () => {
+    const logged: string[] = [];
+    const logger = createLogger({
+      silent: true,
+      sink: (line) => logged.push(line),
+    });
+
+    const header = BRANDS_CSV_COLUMNS.join(",");
+    const csv = [
+      header,
+      "valid-slug-1,app,Valid Brand,Valid,valid.se,123,100,200",
+      "UpperCase,app,Bad Upper,Bad,bad.se,123,100,200",
+      "double--hyphen,dtc,Bad Double,Bad,bad.se,123,,",
+      "has_underscore,dtc,Bad Underscore,Bad,bad.se,123,,",
+      "-leading-hyphen,dtc,Bad Leading,Bad,bad.se,123,,",
+      "trailing-hyphen-,dtc,Bad Trailing,Bad,bad.se,123,,",
+      "../escape,dtc,Bad Path,Bad,bad.se,123,,",
+    ].join("\n");
+
+    const result = parseBrandsCsvContent(csv, logger, "invalid-slugs.csv");
+
+    expect(result.totalRows).toBe(7);
+    expect(result.brands).toHaveLength(1);
+    expect(result.brands[0]?.brand_id).toBe("valid-slug-1");
+    expect(result.skipped).toBe(6);
+    expect(logged).toHaveLength(6);
+    for (const line of logged) {
+      expect(line).toContain("brand_id must be a lowercase slug");
+    }
+  });
 });
 
 describe("redacting logger", () => {
