@@ -17,11 +17,11 @@ Done by Mattis, following [takedown-test.md](takedown-test.md).
 
 Follow the approved sections of the [scanner spec](shop-first-spec-draft.md).
 
-- [ ] T10a: `fake_shop` findings, case domains and `data/shops.csv`
-- [ ] T10b: capture accepts shop URLs
-- [ ] T10c: scan runner reads shops, and brand status no longer depends on Meta
-- [ ] T10d: summary and reports count shops
-- [ ] T10e: remove the ad-based code
+- [x] T10a: `fake_shop` findings, case domains and `data/shops.csv`
+- [x] T10b: capture accepts shop URLs
+- [x] T10c: scan runner reads shops, and brand status no longer depends on Meta
+- [x] T10d: summary and reports count shops
+- [x] T10e: remove the ad-based code
 
 ## Paused
 

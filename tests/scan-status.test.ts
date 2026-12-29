@@ -22,21 +22,24 @@ afterEach(() => {
   }
 });
 
-describe("T8 scan-status.ts", () => {
+describe("T8/Fix 1 scan-status.ts", () => {
   test("round-trips valid scan_status.json atomically", () => {
     const dir = makeTempDir();
     const statusPath = join(dir, "scan_status.json");
 
     const payload: ScanStatusFile = {
-      ahlens: {
-        status: "complete",
-        reason: "",
-        scanned_at: "2026-12-21T16:00:00.000Z",
-      },
-      kappahl: {
-        status: "incomplete",
-        reason: "meta_rate_limited",
-        scanned_at: "2026-12-21T16:01:00.000Z",
+      unmatched_shop_rows: 2,
+      brands: {
+        ahlens: {
+          status: "complete",
+          reason: "",
+          scanned_at: "2026-12-21T16:00:00.000Z",
+        },
+        kappahl: {
+          status: "incomplete",
+          reason: "shop_rows_skipped",
+          scanned_at: "2026-12-21T16:01:00.000Z",
+        },
       },
     };
 
@@ -44,7 +47,7 @@ describe("T8 scan-status.ts", () => {
     expect(readScanStatus(statusPath)).toEqual(payload);
   });
 
-  test("rejects missing file, invalid JSON, incomplete entry without reason, and invalid brand_id", () => {
+  test("rejects missing file, invalid JSON, missing unmatched_shop_rows, incomplete entry without reason, and invalid brand_id", () => {
     const dir = makeTempDir();
     const missingPath = join(dir, "missing.json");
     expect(() => readScanStatus(missingPath)).toThrow(/not found/i);
@@ -53,14 +56,34 @@ describe("T8 scan-status.ts", () => {
     writeFileSync(badJsonPath, "{not json", "utf8");
     expect(() => readScanStatus(badJsonPath)).toThrow(/Invalid JSON/i);
 
+    // Missing unmatched_shop_rows must throw (never assume 0)
+    const missingUnmatchedPath = join(dir, "missing-unmatched.json");
+    writeFileSync(
+      missingUnmatchedPath,
+      JSON.stringify({
+        brands: {
+          ahlens: {
+            status: "complete",
+            reason: "",
+            scanned_at: "2026-12-21T16:00:00.000Z",
+          },
+        },
+      }),
+      "utf8",
+    );
+    expect(() => readScanStatus(missingUnmatchedPath)).toThrow(/Invalid scan status/i);
+
     const noReasonPath = join(dir, "no-reason.json");
     writeFileSync(
       noReasonPath,
       JSON.stringify({
-        ahlens: {
-          status: "incomplete",
-          reason: "",
-          scanned_at: "2026-12-21T16:00:00.000Z",
+        unmatched_shop_rows: 0,
+        brands: {
+          ahlens: {
+            status: "incomplete",
+            reason: "",
+            scanned_at: "2026-12-21T16:00:00.000Z",
+          },
         },
       }),
       "utf8",
@@ -71,9 +94,12 @@ describe("T8 scan-status.ts", () => {
     writeFileSync(
       badBrandIdPath,
       JSON.stringify({
-        Bad_Slug: {
-          status: "complete",
-          scanned_at: "2026-12-21T16:00:00.000Z",
+        unmatched_shop_rows: 0,
+        brands: {
+          Bad_Slug: {
+            status: "complete",
+            scanned_at: "2026-12-21T16:00:00.000Z",
+          },
         },
       }),
       "utf8",
@@ -95,10 +121,13 @@ describe("T8 scan-status.ts", () => {
       writeScanStatus(
         statusPath,
         {
-          ahlens: {
-            status: "complete",
-            reason: "",
-            scanned_at: "2026-12-21T16:00:00.000Z",
+          unmatched_shop_rows: 0,
+          brands: {
+            ahlens: {
+              status: "complete",
+              reason: "",
+              scanned_at: "2026-12-21T16:00:00.000Z",
+            },
           },
         },
         { renameFn: lockedRename },

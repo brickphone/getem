@@ -66,6 +66,8 @@ const baseAppBrand: Brand = {
   official_fb_page_ids: ["111222"],
   app_store_id: "324684580",
   official_developer_id: "324684583",
+  shop_search_done: false,
+  known_fake_warning: false,
 };
 
 describe("T6 iTunes App Store clone search", () => {
@@ -422,6 +424,8 @@ describe("T6 iTunes App Store clone search", () => {
       official_fb_page_ids: ["111222333"],
       app_store_id: undefined,
       official_developer_id: undefined,
+      shop_search_done: false,
+      known_fake_warning: false,
     };
 
     let fetchCalls = 0;

@@ -2,6 +2,8 @@ import { z } from "zod";
 
 const DOMAIN_REGEX =
   /^(?=.{1,253}$)[a-z0-9\p{L}](?:[a-z0-9\p{L}-]{0,61}[a-z0-9\p{L}])?(?:\.[a-z0-9\p{L}](?:[a-z0-9\p{L}-]{0,61}[a-z0-9\p{L}])?)+$/u;
+const ASCII_DOMAIN_REGEX =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 const DIGITS_ONLY_REGEX = /^\d+$/;
 const BRAND_ID_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -29,7 +31,7 @@ function hasForbiddenSecretOrSnapshotUrl(value: string): boolean {
   );
 }
 
-const SafeUrlSchema = z
+export const SafeUrlSchema = z
   .url()
   .refine((value) => !hasForbiddenSecretOrSnapshotUrl(value), {
     message:
@@ -76,8 +78,27 @@ export const DomainSchema = z
     message: "Invalid domain name",
   });
 
+export const AsciiDomainSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine((value) => ASCII_DOMAIN_REGEX.test(value), {
+    message: "Invalid ASCII domain name",
+  });
+
 export const SegmentSchema = z.enum(["dtc", "app"]);
 export type Segment = z.infer<typeof SegmentSchema>;
+
+const YesNoBooleanSchema = z.preprocess((value) => {
+  if (typeof value === "boolean") return value;
+  if (value === undefined) return false;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "" || normalized === "no") return false;
+    if (normalized === "yes") return true;
+  }
+  return value;
+}, z.boolean({ message: 'Expected "yes", "no", or blank' }));
 
 export const BRANDS_CSV_COLUMNS = [
   "brand_id",
@@ -88,6 +109,8 @@ export const BRANDS_CSV_COLUMNS = [
   "official_fb_page_ids",
   "app_store_id",
   "official_developer_id",
+  "shop_search_done",
+  "known_fake_warning",
 ] as const;
 
 export const BrandIdSchema = z
@@ -114,6 +137,8 @@ export const BrandSchema = z
     ),
     app_store_id: OptionalDigitsOnlyId,
     official_developer_id: OptionalDigitsOnlyId,
+    shop_search_done: YesNoBooleanSchema,
+    known_fake_warning: YesNoBooleanSchema,
   })
   .strict();
 
@@ -126,17 +151,21 @@ export const VerdictSchema = z.preprocess((value) => {
 }, z.enum(["confirmed", "rejected", ""]));
 export type Verdict = z.infer<typeof VerdictSchema>;
 
-export const SeveritySchema = z.enum(["high", "medium", "low"]);
-export type Severity = z.infer<typeof SeveritySchema>;
-
-export const UrlSourceSchema = z.enum(["caption", "manual"]);
-export type UrlSource = z.infer<typeof UrlSourceSchema>;
-
 export const RdapStatusSchema = z.enum(["ok", "rdap_unsupported", "error"]);
 export type RdapStatus = z.infer<typeof RdapStatusSchema>;
 
 export const StorefrontSchema = z.enum(["us", "gb", "se"]);
 export type Storefront = z.infer<typeof StorefrontSchema>;
+
+export const ShopSourceSchema = z.enum([
+  "google",
+  "customer_tip",
+  "brand_warning",
+  "lookalike_domain",
+  "meta_ad",
+  "other",
+]);
+export type ShopSource = z.infer<typeof ShopSourceSchema>;
 
 const InfringementBaseFields = {
   finding_id: z.string().trim().min(1),
@@ -148,46 +177,6 @@ const InfringementBaseFields = {
   detected_at: z.iso.datetime(),
   verdict: VerdictSchema,
 };
-
-export const MetaAdInfringementItemSchema = z
-  .object({
-    ...InfringementBaseFields,
-    type: z.literal("meta_ad"),
-    ad_id: DigitsOnlyIdSchema,
-    page_id: DigitsOnlyIdSchema,
-    severity: SeveritySchema,
-
-    // Optional meta_ad fields
-    page_name: OptionalTrimmedString,
-    ad_text: z.string().optional(),
-    eu_total_reach: z.number().int().nonnegative().optional(),
-    se_reach: z.number().int().nonnegative().optional(),
-    landing_url: OptionalSafeUrl,
-    url_source: UrlSourceSchema.optional(),
-    landing_url_manual: OptionalSafeUrl,
-    landing_domain: DomainSchema.optional(),
-    final_url: OptionalSafeUrl,
-    http_status: z.number().int().min(100).max(599).optional(),
-    platform_hints: z.array(z.string().trim().min(1)).optional(),
-    registrar: OptionalTrimmedString,
-    domain_age_days: z.number().int().nonnegative().optional(),
-    rdap_status: RdapStatusSchema.optional(),
-    nameservers: z.array(z.string().trim().min(1)).optional(),
-    ad_screenshot_path: OptionalTrimmedString,
-    landing_screenshot_path: OptionalTrimmedString,
-    capture_error: OptionalTrimmedString,
-  })
-  .strict()
-  .superRefine((item, ctx) => {
-    const expectedId = `ad_${item.ad_id}`;
-    if (item.finding_id !== expectedId) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["finding_id"],
-        message: `meta_ad finding_id must be "${expectedId}"`,
-      });
-    }
-  });
 
 export const AppStoreInfringementItemSchema = z
   .object({
@@ -214,8 +203,49 @@ export const AppStoreInfringementItemSchema = z
     }
   });
 
+export const FakeShopInfringementItemSchema = z
+  .object({
+    ...InfringementBaseFields,
+    type: z.literal("fake_shop"),
+    shop_url: SafeUrlSchema,
+    shop_domain: AsciiDomainSchema,
+    sources: z
+      .array(ShopSourceSchema)
+      .min(1, "At least one shop source is required")
+      .refine((list) => new Set(list).size === list.length, {
+        message: "Shop sources must not contain duplicates",
+      }),
+
+    // Optional capture, hint & domain lookup fields
+    final_url: OptionalSafeUrl,
+    http_status: z.number().int().min(100).max(599).optional(),
+    landing_screenshot_path: OptionalTrimmedString,
+    capture_error: OptionalTrimmedString,
+    platform_hints: z.array(z.string().trim().min(1)).optional(),
+    payment_hints: z.array(z.string().trim().min(1)).optional(),
+    registrar: OptionalTrimmedString,
+    domain_age_days: z.number().int().nonnegative().optional(),
+    rdap_status: RdapStatusSchema.optional(),
+    nameservers: z.array(z.string().trim().min(1)).optional(),
+  })
+  .strict()
+  .superRefine((item, ctx) => {
+    const expectedId = `shop_${item.shop_domain}`;
+    if (item.finding_id !== expectedId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["finding_id"],
+        message: `fake_shop finding_id must be "${expectedId}"`,
+      });
+    }
+  });
+
+export type FakeShopInfringementItem = z.infer<
+  typeof FakeShopInfringementItemSchema
+>;
+
 export const InfringementItemSchema = z.discriminatedUnion("type", [
-  MetaAdInfringementItemSchema,
+  FakeShopInfringementItemSchema,
   AppStoreInfringementItemSchema,
 ]);
 

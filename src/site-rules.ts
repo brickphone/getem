@@ -1,8 +1,11 @@
 import { isIP } from "node:net";
-import { isOfficialDomain } from "./flagging.ts";
-import type { InfringementItem } from "./shared/schema.ts";
+import { domainToASCII } from "node:url";
+import { parse as parseTld } from "tldts";
+import { isOfficialDomain } from "./domain-match.ts";
+import { AsciiDomainSchema, type InfringementItem } from "./shared/schema.ts";
+import { getSharedHostSuffix } from "./shared/shared-hosts.ts";
 
-export type MetaAdItem = Extract<InfringementItem, { type: "meta_ad" }>;
+export type FakeShopItem = Extract<InfringementItem, { type: "fake_shop" }>;
 
 export type CaptureErrorCode =
   | "no_landing_url"
@@ -62,6 +65,13 @@ const PLATFORM_RULES: ReadonlyArray<{
     name: "WooCommerce",
     needles: ["woocommerce", "wc-ajax", "wp-content/plugins/woocommerce"],
   },
+];
+
+const PAYMENT_RULES: ReadonlyArray<{
+  name: string;
+  needles: readonly string[];
+  headers?: readonly string[];
+}> = [
   {
     name: "Stripe",
     needles: ["js.stripe.com", "checkout.stripe.com", "stripe.com/v3", "data-stripe"],
@@ -115,6 +125,58 @@ export function canonicalSiteKey(rawHost: string): string {
     if (rest.includes(".") || rest === "localhost") return rest;
   }
   return host;
+}
+
+export function extractCaseDomain(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    return null;
+  }
+
+  const rawHost = normalizeHost(parsedUrl.hostname);
+  if (!rawHost || isIP(rawHost) !== 0) {
+    return null;
+  }
+
+  const asciiHost = normalizeHost(domainToASCII(rawHost));
+  if (!asciiHost || isIP(asciiHost) !== 0 || !asciiHost.includes(".")) {
+    return null;
+  }
+
+  const sharedSuffix = getSharedHostSuffix(asciiHost);
+  if (sharedSuffix !== null) {
+    if (asciiHost === sharedSuffix) {
+      return null;
+    }
+    const prefix = asciiHost.slice(0, -(sharedSuffix.length + 1));
+    const labels = prefix.split(".").filter((l) => l.length > 0);
+    if (labels.length === 0) return null;
+    const shopLabel = labels[labels.length - 1]!;
+    if (shopLabel === "www") return null;
+    const candidate = `${shopLabel}.${sharedSuffix}`;
+    return AsciiDomainSchema.safeParse(candidate).success ? candidate : null;
+  }
+
+  const tld = parseTld(asciiHost, { allowPrivateDomains: true });
+  if (tld.isIp || !tld.domain) {
+    return null;
+  }
+
+  const caseDomain = normalizeHost(domainToASCII(tld.domain));
+  if (!caseDomain || isIP(caseDomain) !== 0) {
+    return null;
+  }
+
+  return AsciiDomainSchema.safeParse(caseDomain).success ? caseDomain : null;
 }
 
 export function isMetaHost(rawHost: string): boolean {
@@ -204,14 +266,11 @@ export function pickCaptureError(
 }
 
 export function resolveTargetUrl(
-  item: MetaAdItem,
+  item: FakeShopItem,
   officialDomains: readonly string[],
   allowPrivateHosts = false,
 ): TargetUrlResolution {
-  const candidate =
-    item.landing_url_manual?.trim() ||
-    item.landing_url?.trim() ||
-    (item.landing_domain?.trim() ? `https://${item.landing_domain.trim()}/` : "");
+  const candidate = item.shop_url.trim();
 
   if (!candidate) return { ok: false, capture_error: "no_landing_url" };
 
@@ -247,12 +306,21 @@ export function resolveTargetUrl(
   };
 }
 
-export function detectPlatformHints(signals: {
+interface HintSignals {
   html: string;
   headers: Record<string, string>;
   urls: readonly string[];
   finalUrl?: string;
-}): string[] {
+}
+
+function matchHintRules(
+  signals: HintSignals,
+  rules: ReadonlyArray<{
+    name: string;
+    needles: readonly string[];
+    headers?: readonly string[];
+  }>,
+): string[] {
   const haystack = [
     signals.html,
     signals.finalUrl ?? "",
@@ -262,9 +330,19 @@ export function detectPlatformHints(signals: {
     .join("\n")
     .toLowerCase();
 
-  return PLATFORM_RULES.filter(
-    (rule) =>
-      rule.needles.some((needle) => haystack.includes(needle)) ||
-      (rule.headers?.some((h) => h in signals.headers) ?? false),
-  ).map((rule) => rule.name);
+  return rules
+    .filter(
+      (rule) =>
+        rule.needles.some((needle) => haystack.includes(needle)) ||
+        (rule.headers?.some((h) => h in signals.headers) ?? false),
+    )
+    .map((rule) => rule.name);
+}
+
+export function detectPlatformHints(signals: HintSignals): string[] {
+  return matchHintRules(signals, PLATFORM_RULES);
+}
+
+export function detectPaymentHints(signals: HintSignals): string[] {
+  return matchHintRules(signals, PAYMENT_RULES);
 }

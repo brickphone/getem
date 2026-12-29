@@ -46,6 +46,7 @@ export interface BuildReportsResult {
   summaryCsvPath: string;
   summary: ScanSummary;
   skippedBrands: number;
+  unmatchedShopRows: number;
   outputText: string;
 }
 
@@ -143,28 +144,30 @@ function scanExistingReports(
   return byBrand;
 }
 
-function warnMissingAdScreenshots(
+function warnMissingShopScreenshots(
   findings: readonly InfringementItem[],
   baseDir: string,
   logger: Logger,
 ): void {
   for (const item of findings) {
-    if (item.type !== "meta_ad") continue;
-    if (!item.ad_screenshot_path) {
-      logger.warn("Confirmed ad has no ad_screenshot_path", {
+    if (item.type !== "fake_shop") continue;
+    if (!item.landing_screenshot_path) {
+      logger.warn("Confirmed shop has no landing_screenshot_path", {
         brand_id: item.brand_id,
         finding_id: item.finding_id,
+        shop_domain: item.shop_domain,
       });
       continue;
     }
-    const resolvedPath = isAbsolute(item.ad_screenshot_path)
-      ? item.ad_screenshot_path
-      : resolve(baseDir, item.ad_screenshot_path);
+    const resolvedPath = isAbsolute(item.landing_screenshot_path)
+      ? item.landing_screenshot_path
+      : resolve(baseDir, item.landing_screenshot_path);
     if (!existsSync(resolvedPath)) {
-      logger.warn("Confirmed ad screenshot file does not exist", {
+      logger.warn("Confirmed shop screenshot file does not exist", {
         brand_id: item.brand_id,
         finding_id: item.finding_id,
-        ad_screenshot_path: item.ad_screenshot_path,
+        shop_domain: item.shop_domain,
+        landing_screenshot_path: item.landing_screenshot_path,
       });
     }
   }
@@ -173,6 +176,7 @@ function warnMissingAdScreenshots(
 export function formatReportOutput(
   summary: ScanSummary,
   skippedBrandRows = 0,
+  unmatchedShopRows = 0,
 ): string {
   const lines: string[] = [];
 
@@ -182,33 +186,46 @@ export function formatReportOutput(
     );
   }
 
-  if (summary.provisional) {
+  if (unmatchedShopRows > 0) {
     lines.push(
-      `PROVISIONAL (${summary.provisional_unreviewed_count} High/Medium/app finding(s) still unreviewed)`,
+      `WARNING: ${unmatchedShopRows} shops.csv row(s) could not be matched to a brand`,
     );
   }
 
-  lines.push("Deciding numbers (complete brands only):");
-  lines.push(
-    `  DTC brands with confirmed ad with SE reach: ${summary.deciding.dtc_confirmed_ad_with_reach.display}`,
-  );
-  if (summary.deciding.dtc_confirmed_ad_reach_unknown_only > 0) {
+  if (summary.provisional) {
     lines.push(
-      `    + ${summary.deciding.dtc_confirmed_ad_reach_unknown_only} brand(s) with confirmed ads but unknown SE reach (not counted above)`,
+      `PROVISIONAL (${summary.provisional_unreviewed_count} shop finding(s) still unreviewed)`,
+    );
+  }
+
+  lines.push("Main numbers (complete brands, excluding known_fake_warning):");
+  lines.push(
+    `  DTC brands with confirmed fake shop: ${summary.deciding.dtc_confirmed_shop.display}`,
+  );
+  lines.push(
+    `  App brands with confirmed fake shop: ${summary.deciding.app_confirmed_shop.display}`,
+  );
+  lines.push(
+    `  Unique confirmed shop domains:       ${summary.unique_confirmed_shop_domains}`,
+  );
+  lines.push(
+    `  Brands left out (known_fake_warning): ${summary.excluded_known_fake_warning_brands}`,
+  );
+  lines.push(
+    `  Brands with confirmed shop not counted (search not done): ${summary.uncounted_incomplete_with_confirmed_shop}`,
+  );
+  lines.push("App Store detail (outside main number):");
+  lines.push(
+    `  App brands with confirmed App Store clone: ${summary.app_store.confirmed_clone.display}`,
+  );
+  if (summary.app_store.unreviewed_findings > 0) {
+    lines.push(
+      `    ${summary.app_store.unreviewed_findings} App Store finding(s) still unreviewed`,
     );
   }
   lines.push(
-    `  App brands with confirmed ad with EU reach: ${summary.deciding.app_confirmed_ad_with_reach.display}`,
+    `  App Store search failures:                 ${summary.app_store.failed_searches}`,
   );
-  if (summary.deciding.app_confirmed_ad_reach_unknown_only > 0) {
-    lines.push(
-      `    + ${summary.deciding.app_confirmed_ad_reach_unknown_only} brand(s) with confirmed ads but unknown EU reach (not counted above)`,
-    );
-  }
-  lines.push(
-    `  App brands with confirmed App Store clone:  ${summary.deciding.app_confirmed_clone.display}`,
-  );
-  lines.push(`Note: ${summary.reach_note}`);
 
   if (summary.incomplete_brands.length === 0) {
     lines.push("Incomplete brands: none");
@@ -253,7 +270,9 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
     );
   }
   const findings = readFindingsCsv(findingsPath);
-  const scanStatuses = readScanStatus(scanStatusPath);
+  const scanStatusFile = readScanStatus(scanStatusPath);
+  const scanStatuses = scanStatusFile.brands;
+  const unmatchedShopRows = scanStatusFile.unmatched_shop_rows;
 
   // 2. Inspect existing files in reportsDir (leave unrelated files alone and log them)
   const existingByBrand = scanExistingReports(reportsDir, logger);
@@ -328,13 +347,17 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
 
   const summary = summarizeScan(brands, findings, scanStatuses);
   const summaryCsvContent = serializeSummaryCsv(summary.brands);
-  const outputText = formatReportOutput(summary, skippedBrands);
+  const outputText = formatReportOutput(
+    summary,
+    skippedBrands,
+    unmatchedShopRows,
+  );
 
   // 4. Everything is validated — write brand_summary.csv first so a locked/unwritable summary leaves reports untouched
   writeFileAtomically(summaryCsvPath, summaryCsvContent);
 
   for (const report of finalReports) {
-    warnMissingAdScreenshots(report.findings, baseDir, logger);
+    warnMissingShopScreenshots(report.findings, baseDir, logger);
   }
 
   const writtenPaths: string[] = [];
@@ -356,6 +379,7 @@ export function buildReports(options: BuildReportsOptions): BuildReportsResult {
     summaryCsvPath,
     summary,
     skippedBrands,
+    unmatchedShopRows,
     outputText,
   };
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -364,5 +364,100 @@ describe("T5 RDAP & DNS domain data", () => {
     expect(result.domain_age_days).toBeUndefined();
     expect(result.rdap_status).toBeUndefined();
     expect(result.nameservers).toEqual(["ns1.shopify.com"]);
+  });
+
+  test("Fix 3: private-suffix and shared-platform hosts (a.square.site, a.web.app, a.myshoplazza.com) make zero RDAP calls and ignore old cached registrar data, while www.fake.com still gets its registrar", async () => {
+    const rawDir = makeTempRawDir();
+    const clock = createFakeClock();
+    const logger = createLogger({ silent: true });
+
+    // Pre-seed stale cached registrar data for all three shared hosts (must be ignored!)
+    const sitesDir = join(rawDir, "_sites");
+    mkdirSync(sitesDir, { recursive: true });
+    for (const host of ["a.square.site", "a.web.app", "a.myshoplazza.com"]) {
+      writeFileSync(
+        join(sitesDir, `${host}.rdap.json`),
+        JSON.stringify({
+          domain: host,
+          queried_domain: host.split(".").slice(1).join("."),
+          rdap_status: "ok",
+          registrar: "Platform Registrar Inc.",
+          registration_date: "2018-01-01T00:00:00Z",
+        }),
+        "utf8",
+      );
+    }
+
+    // Fake RDAP returning a registry 404 (final URL NOT rdap.org) on 3-label subdomains
+    // and 200 with registrar on 2-label parent domains -> reproduces the bug without Fix 3!
+    const requestedUrls: string[] = [];
+    const fetchFn: FetchLike = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith("https://rdap.org/domain/")) {
+        const domain = decodeURIComponent(
+          url.replace("https://rdap.org/domain/", ""),
+        );
+        return new Response("", {
+          status: 302,
+          headers: {
+            location: `https://rdap.registry.example/v1/domain/${domain}`,
+          },
+        });
+      }
+      const queried = url.split("/").pop() ?? "";
+      if (queried.split(".").length === 2) {
+        return new Response(
+          JSON.stringify({
+            entities: [{ roles: ["registrar"], handle: `REG-${queried}` }],
+            events: [
+              { eventAction: "registration", eventDate: "2026-12-10T00:00:00Z" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ errorCode: 404, title: "Not Found" }), {
+        status: 404,
+      });
+    };
+
+    const resolveNsFn: ResolveNsLike = async () => ["ns1.platform.example"];
+
+    for (const host of ["a.square.site", "a.web.app", "a.myshoplazza.com"]) {
+      expect(isSharedHost(host)).toBe(true);
+      const res = await lookupDomainData(host, "2026-12-29T00:00:00.000Z", {
+        logger,
+        rawDir,
+        fetchFn,
+        resolveNsFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+      });
+      expect(res.registrar).toBeUndefined();
+      expect(res.domain_age_days).toBeUndefined();
+      expect(res.rdap_status).toBeUndefined();
+      expect(res.nameservers).toEqual(["ns1.platform.example"]);
+    }
+    expect(requestedUrls).toEqual([]);
+
+    // Ordinary domain www.fake.com is NOT a shared host -> strips www. on registry 404 and gets fake.com's registrar
+    expect(isSharedHost("www.fake.com")).toBe(false);
+    const ordinary = await lookupDomainData(
+      "www.fake.com",
+      "2026-12-29T00:00:00.000Z",
+      {
+        logger,
+        rawDir,
+        fetchFn,
+        resolveNsFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+      },
+    );
+    expect(ordinary.rdap_status).toBe("ok");
+    expect(ordinary.registrar).toBe("REG-fake.com");
+    expect(ordinary.domain_age_days).toBe(19);
+    expect(requestedUrls.some((u) => u.endsWith("/fake.com"))).toBe(true);
   });
 });

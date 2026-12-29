@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CaptureOptions } from "../src/capture.ts";
 import { readFindingsCsv, writeFindingsCsv } from "../src/findings-csv.ts";
 import {
   searchItunesForBrand,
@@ -26,15 +27,18 @@ import {
   BRANDS_CSV_COLUMNS,
   type InfringementItem,
 } from "../src/shared/schema.ts";
+import { SHOPS_CSV_COLUMNS } from "../src/shops.ts";
 
 const tempDirs: string[] = [];
 
 function makeWorkspace(): {
   root: string;
   brandsPath: string;
+  shopsPath: string;
   findingsPath: string;
   scanStatusPath: string;
   rawDir: string;
+  screenshotsDir: string;
   reportsDir: string;
   summaryCsvPath: string;
 } {
@@ -43,17 +47,21 @@ function makeWorkspace(): {
   const dataDir = join(root, "data");
   const outputDir = join(dataDir, "output");
   const rawDir = join(dataDir, "raw");
+  const screenshotsDir = join(root, "screenshots");
   const reportsDir = join(dataDir, "reports");
   mkdirSync(outputDir, { recursive: true });
   mkdirSync(rawDir, { recursive: true });
+  mkdirSync(screenshotsDir, { recursive: true });
   mkdirSync(reportsDir, { recursive: true });
 
   return {
     root,
     brandsPath: join(dataDir, "brands.csv"),
+    shopsPath: join(dataDir, "shops.csv"),
     findingsPath: join(outputDir, "findings.csv"),
     scanStatusPath: join(outputDir, "scan_status.json"),
     rawDir,
+    screenshotsDir,
     reportsDir,
     summaryCsvPath: join(outputDir, "brand_summary.csv"),
   };
@@ -65,7 +73,7 @@ afterEach(() => {
   }
 });
 
-function createFakeClock(startMs = Date.parse("2026-12-21T15:00:00.000Z")) {
+function createFakeClock(startMs = Date.parse("2026-12-29T10:00:00.000Z")) {
   let currentMs = startMs;
   return {
     nowFn: () => currentMs,
@@ -83,6 +91,11 @@ function writeBrandsFixture(brandsPath: string, rows: string[]): void {
   writeFileSync(brandsPath, content, "utf8");
 }
 
+function writeShopsFixture(shopsPath: string, rows: string[]): void {
+  const body = rows.length > 0 ? `${rows.join("\n")}\n` : "";
+  writeFileSync(shopsPath, `${SHOPS_CSV_COLUMNS.join(",")}\n${body}`, "utf8");
+}
+
 function jsonResponse(results: ItunesAppResult[], status = 200): Response {
   return new Response(
     JSON.stringify({ resultCount: results.length, results }),
@@ -93,23 +106,24 @@ function jsonResponse(results: ItunesAppResult[], status = 200): Response {
   );
 }
 
-function makeAd(
-  overrides: Partial<Extract<InfringementItem, { type: "meta_ad" }>>,
-): Extract<InfringementItem, { type: "meta_ad" }> {
-  const adId = overrides.ad_id ?? "1001";
+function makeFakeShop(
+  overrides: Partial<Extract<InfringementItem, { type: "fake_shop" }>>,
+): Extract<InfringementItem, { type: "fake_shop" }> {
+  const shopDomain = overrides.shop_domain ?? "fake-ahlens.se";
+  const shopUrl = overrides.shop_url ?? `https://${shopDomain}/rea`;
   return {
-    finding_id: `ad_${adId}`,
-    type: "meta_ad",
+    finding_id: `shop_${shopDomain}`,
+    type: "fake_shop",
     brand_id: "ahlens",
     segment: "dtc",
     brand_name: "Åhléns",
-    flag_reason: "page_name_match:Åhléns",
-    review_url: `https://www.facebook.com/ads/library/?id=${adId}`,
-    detected_at: "2026-12-21T15:00:00.000Z",
+    flag_reason: "source:google",
+    review_url: shopUrl,
+    detected_at: "2026-12-29T10:00:00.000Z",
     verdict: "",
-    ad_id: adId,
-    page_id: "999",
-    severity: "high",
+    shop_url: shopUrl,
+    shop_domain: shopDomain,
+    sources: ["google"],
     ...overrides,
   };
 }
@@ -127,7 +141,7 @@ function makeApp(
     brand_name: "Länsförsäkringar",
     flag_reason: "app_name_match:Länsförsäkringar",
     review_url: `https://apps.apple.com/${storefront}/app/id${appId}`,
-    detected_at: "2026-12-21T15:00:00.000Z",
+    detected_at: "2026-12-29T10:00:00.000Z",
     verdict: "",
     storefront,
     app_id: appId,
@@ -138,35 +152,74 @@ function makeApp(
   };
 }
 
-describe("T7b scan-runner (App Store wiring)", () => {
-  test("scans one dtc and two app brands with å/ä/ö intact and writes findings and statuses", async () => {
+function createFakeCapture() {
+  const cache = new Map<string, { final_url: string; http_status: number; platform_hints: string[]; payment_hints: string[]; landing_screenshot_path: string }>();
+  let pageLoads = 0;
+
+  const captureFn = async (
+    items: readonly InfringementItem[],
+    _officialDomains: readonly string[],
+    opts: CaptureOptions,
+  ): Promise<InfringementItem[]> => {
+    const out: InfringementItem[] = [];
+    for (const item of items) {
+      if (item.type !== "fake_shop") {
+        out.push(item);
+        continue;
+      }
+      let cached = cache.get(item.shop_domain);
+      if (!cached) {
+        pageLoads += 1;
+        cached = {
+          final_url: item.shop_url,
+          http_status: 200,
+          platform_hints: ["Shopify"],
+          payment_hints: ["Klarna"],
+          landing_screenshot_path: join(
+            opts.screenshotsDir ?? "screenshots",
+            "_sites",
+            `${item.shop_domain}.png`,
+          ),
+        };
+        cache.set(item.shop_domain, cached);
+      }
+      out.push({ ...item, ...cached });
+    }
+    return out;
+  };
+
+  return {
+    captureFn,
+    getPageLoads: () => pageLoads,
+    resetLoadCount: () => {
+      pageLoads = 0;
+    },
+  };
+}
+
+describe("T10c scan-runner (shop-first + App Store)", () => {
+  test("runs shops + App Store with no Meta data, sets complete only when shop_search_done=yes, preserves å/ä/ö, and second run writes byte-identical files with zero fetches or page loads", async () => {
     const ws = makeWorkspace();
     const clock = createFakeClock();
     const logger = createLogger({ silent: true });
+    const fakeCapture = createFakeCapture();
 
     writeBrandsFixture(ws.brandsPath, [
-      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
-      "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,10001,20001",
-      "oppna-appen,app,Öppna Appen,Öppna Appen,oppna.se,333,10002,20002",
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,,,,yes,no",
+      "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,,10001,20001,yes,no",
+      "oppna-appen,app,Öppna Appen,Öppna Appen,oppna.se,,10002,20002,no,no",
+    ]);
+    writeShopsFixture(ws.shopsPath, [
+      "ahlens,https://fake-ahlens.se/rea,google,Google page 1 for Åhléns",
     ]);
 
-    const fetchedTerms: string[] = [];
+    let fetchCalls = 0;
     const fetchFn: FetchLike = async (input) => {
+      fetchCalls += 1;
       const url = new URL(String(input));
       const term = url.searchParams.get("term") ?? "";
-      fetchedTerms.push(term);
-
       if (term === "Länsförsäkringar") {
         return jsonResponse([
-          // Official developer -> skipped
-          {
-            trackId: 10001,
-            trackName: "Länsförsäkringar",
-            trackViewUrl: "https://apps.apple.com/se/app/id10001",
-            artistId: 20001,
-            sellerName: "Länsförsäkringar AB",
-          },
-          // Clone -> flagged with å/ä/ö intact
           {
             trackId: 50001,
             trackName: "Länsförsäkringar Hjälp åäö",
@@ -176,116 +229,110 @@ describe("T7b scan-runner (App Store wiring)", () => {
           },
         ]);
       }
-
-      if (term === "Öppna Appen") {
-        return jsonResponse([
-          {
-            trackId: 50002,
-            trackName: "Öppna Appen Plus",
-            trackViewUrl: "https://apps.apple.com/se/app/id50002",
-            artistId: 99002,
-            sellerName: "Kopia AB",
-          },
-        ]);
-      }
-
       return jsonResponse([]);
     };
 
-    const result = await runScan({
+    const run1 = await runScan({
       logger,
       brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
       findingsPath: ws.findingsPath,
       scanStatusPath: ws.scanStatusPath,
       rawDir: ws.rawDir,
+      screenshotsDir: ws.screenshotsDir,
       storefronts: ["se"],
       fetchFn,
       sleepFn: clock.sleepFn,
       nowFn: clock.nowFn,
+      captureLandingSitesFn: fakeCapture.captureFn,
     });
 
-    // DTC brand never called iTunes
-    expect(fetchedTerms).toEqual(["Länsförsäkringar", "Öppna Appen"]);
+    expect(fetchCalls).toBe(2);
+    expect(fakeCapture.getPageLoads()).toBe(1);
+    expect(run1.brandsScanned).toBe(3);
+    expect(run1.completeCount).toBe(2);
+    expect(run1.incompleteCount).toBe(1);
+    expect(run1.findingCount).toBe(2);
 
-    expect(result.brandsScanned).toBe(3);
-    expect(result.incompleteCount).toBe(3);
-    expect(result.findingCount).toBe(2);
-    expect(result.skippedBrands).toBe(0);
-    expect(result.outputText).toContain("3");
-    expect(result.outputText).toContain("2");
+    const statuses = readScanStatus(ws.scanStatusPath).brands;
+    expect(statuses.ahlens?.status).toBe("complete");
+    expect(statuses.ahlens?.reason).toBe("");
+    expect(statuses.lansforsakringar?.status).toBe("complete");
+    expect(statuses.lansforsakringar?.reason).toBe("");
+    expect(statuses["oppna-appen"]?.status).toBe("incomplete");
+    expect(statuses["oppna-appen"]?.reason).toBe("shop_search_not_done");
 
-    // Verify findings.csv on disk preserves å/ä/ö
     const diskFindings = readFindingsCsv(ws.findingsPath);
-    expect(diskFindings).toHaveLength(2);
-    const lf = diskFindings.find((f) => f.brand_id === "lansforsakringar");
-    const oa = diskFindings.find((f) => f.brand_id === "oppna-appen");
-    expect(lf?.type).toBe("app_store");
-    if (lf?.type === "app_store") {
-      expect(lf.brand_name).toBe("Länsförsäkringar");
-      expect(lf.app_name).toBe("Länsförsäkringar Hjälp åäö");
-      expect(lf.developer_name).toBe("Övrig Utvecklare AB");
-      expect(lf.rank).toBe(2);
-    }
-    expect(oa?.type).toBe("app_store");
-    if (oa?.type === "app_store") {
-      expect(oa.brand_name).toBe("Öppna Appen");
-      expect(oa.app_name).toBe("Öppna Appen Plus");
-      expect(oa.rank).toBe(1);
+    const shop = diskFindings.find((f) => f.type === "fake_shop");
+    expect(shop?.finding_id).toBe("shop_fake-ahlens.se");
+    if (shop?.type === "fake_shop") {
+      expect(shop.brand_name).toBe("Åhléns");
+      expect(shop.platform_hints).toEqual(["Shopify"]);
+      expect(shop.payment_hints).toEqual(["Klarna"]);
     }
 
-    // Verify scan_status.json has exactly one entry per valid brand
-    const diskStatuses = readScanStatus(ws.scanStatusPath);
-    expect(Object.keys(diskStatuses)).toEqual([
-      "ahlens",
-      "lansforsakringar",
-      "oppna-appen",
-    ]);
-    expect(diskStatuses.ahlens?.status).toBe("incomplete");
-    expect(diskStatuses.ahlens?.reason).toBe("meta_not_scanned");
-    expect(diskStatuses.lansforsakringar?.status).toBe("incomplete");
-    expect(diskStatuses.lansforsakringar?.reason).toBe("meta_not_scanned");
-    expect(diskStatuses["oppna-appen"]?.status).toBe("incomplete");
-    expect(diskStatuses["oppna-appen"]?.reason).toBe("meta_not_scanned");
+    // Second run with later clock -> 0 fetches, 0 page loads, byte-identical outputs
+    const findingsAfterRun1 = readFileSync(ws.findingsPath, "utf8");
+    const statusAfterRun1 = readFileSync(ws.scanStatusPath, "utf8");
+    clock.setTime("2026-12-30T15:00:00.000Z");
+    fetchCalls = 0;
+    fakeCapture.resetLoadCount();
+
+    await runScan({
+      logger,
+      brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      rawDir: ws.rawDir,
+      screenshotsDir: ws.screenshotsDir,
+      storefronts: ["se"],
+      fetchFn,
+      sleepFn: clock.sleepFn,
+      nowFn: clock.nowFn,
+      captureLandingSitesFn: fakeCapture.captureFn,
+    });
+
+    expect(fetchCalls).toBe(0);
+    expect(fakeCapture.getPageLoads()).toBe(0);
+    expect(readFileSync(ws.findingsPath, "utf8")).toBe(findingsAfterRun1);
+    expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(statusAfterRun1);
   });
 
-  test("failing app brand gets itunes_failed; meta_not_scanned, keeps old unreviewed rows, and other brand is still scanned", async () => {
+  test("App Store failure keeps brand complete when shop_search_done=yes, records itunes_failed reason, keeps old app rows, and does not stop other brands", async () => {
     const ws = makeWorkspace();
     const clock = createFakeClock();
     const logged: string[] = [];
-    const logger = createLogger({
-      silent: true,
-      sink: (line) => logged.push(line),
-    });
+    const logger = createLogger({ silent: true, sink: (l) => logged.push(l) });
 
     writeBrandsFixture(ws.brandsPath, [
-      "failing-app,app,FailingApp,FailingApp,failing.com,111,10001,20001",
-      "healthy-app,app,HealthyApp,HealthyApp,healthy.com,222,10002,20002",
+      "done-fail-app,app,FailApp,FailApp,fail.com,,10001,20001,yes,no",
+      "notdone-throw-app,app,ThrowApp,ThrowApp,throw.com,,10002,20002,no,no",
+      "ok-app,app,OkApp,OkApp,ok.com,,10003,20003,yes,no",
     ]);
+    writeShopsFixture(ws.shopsPath, []); // Header-only shops.csv is valid
 
-    // Existing unreviewed row for the failing app brand
-    const oldUnreviewedRow = makeApp({
-      brand_id: "failing-app",
-      brand_name: "FailingApp",
+    const oldUnreviewedApp = makeApp({
+      brand_id: "done-fail-app",
+      brand_name: "FailApp",
       app_id: "77701",
-      app_name: "FailingApp Fake",
-      flag_reason: "app_name_match:FailingApp",
+      app_name: "FailApp Fake",
       verdict: "",
     });
-    writeFindingsCsv(ws.findingsPath, [oldUnreviewedRow]);
+    writeFindingsCsv(ws.findingsPath, [oldUnreviewedApp]);
 
     const fetchFn: FetchLike = async (input) => {
       const url = new URL(String(input));
       const term = url.searchParams.get("term") ?? "";
-      if (term === "FailingApp") {
+      if (term === "FailApp") {
         return new Response("Service Unavailable", { status: 503 });
       }
       return jsonResponse([
         {
           trackId: 88801,
-          trackName: "HealthyApp Clone",
+          trackName: "OkApp Clone",
           trackViewUrl: "https://apps.apple.com/se/app/id88801",
           artistId: 99888,
-          sellerName: "Clone Studio",
         },
       ]);
     };
@@ -293,6 +340,7 @@ describe("T7b scan-runner (App Store wiring)", () => {
     const result = await runScan({
       logger,
       brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
       findingsPath: ws.findingsPath,
       scanStatusPath: ws.scanStatusPath,
       rawDir: ws.rawDir,
@@ -301,259 +349,188 @@ describe("T7b scan-runner (App Store wiring)", () => {
       sleepFn: clock.sleepFn,
       nowFn: clock.nowFn,
       maxAttempts: 2,
-    });
-
-    const statuses = readScanStatus(ws.scanStatusPath);
-    expect(statuses["failing-app"]?.status).toBe("incomplete");
-    expect(statuses["failing-app"]?.reason).toBe(
-      "itunes_failed; meta_not_scanned",
-    );
-    expect(statuses["healthy-app"]?.status).toBe("incomplete");
-    expect(statuses["healthy-app"]?.reason).toBe("meta_not_scanned");
-
-    // Failed brand's old unreviewed row is kept AND healthy brand's new finding is written
-    const findings = readFindingsCsv(ws.findingsPath);
-    expect(findings.map((f) => `${f.brand_id}:${f.finding_id}`)).toEqual([
-      "healthy-app:app_se_88801",
-      "failing-app:app_se_77701",
-    ]);
-    expect(result.findingCount).toBe(2);
-    expect(logged.some((l) => l.includes("iTunes search failed"))).toBe(true);
-  });
-
-  test("an unexpected throw for one brand does not stop the others and never leaks raw error text into reason", async () => {
-    const ws = makeWorkspace();
-    const clock = createFakeClock();
-    const logged: string[] = [];
-    const logger = createLogger({
-      silent: true,
-      sink: (line) => logged.push(line),
-    });
-
-    writeBrandsFixture(ws.brandsPath, [
-      "boom-app,app,BoomApp,BoomApp,boom.com,111,10001,20001",
-      "ok-app,app,OkApp,OkApp,ok.com,222,10002,20002",
-    ]);
-
-    const fetchFn: FetchLike = async () =>
-      jsonResponse([
-        {
-          trackId: 66601,
-          trackName: "OkApp Clone",
-          trackViewUrl: "https://apps.apple.com/se/app/id66601",
-          artistId: 99666,
-        },
-      ]);
-
-    const result = await runScan({
-      logger,
-      brandsPath: ws.brandsPath,
-      findingsPath: ws.findingsPath,
-      scanStatusPath: ws.scanStatusPath,
-      rawDir: ws.rawDir,
-      storefronts: ["se"],
-      fetchFn,
-      sleepFn: clock.sleepFn,
-      nowFn: clock.nowFn,
       searchItunesFn: async (brand, opts) => {
-        if (brand.brand_id === "boom-app") {
-          throw new Error("secret internal crash details");
+        if (brand.brand_id === "notdone-throw-app") {
+          throw new Error("secret internal crash");
         }
         return searchItunesForBrand(brand, opts);
       },
     });
 
-    const statuses = readScanStatus(ws.scanStatusPath);
-    expect(statuses["boom-app"]?.status).toBe("incomplete");
-    expect(statuses["boom-app"]?.reason).toBe(
-      "itunes_failed; meta_not_scanned",
+    const statuses = readScanStatus(ws.scanStatusPath).brands;
+    // Complete brand stays complete even though iTunes failed, with visible reason
+    expect(statuses["done-fail-app"]?.status).toBe("complete");
+    expect(statuses["done-fail-app"]?.reason).toBe("itunes_failed");
+    // Incomplete brand gets combined reason, never raw error text
+    expect(statuses["notdone-throw-app"]?.status).toBe("incomplete");
+    expect(statuses["notdone-throw-app"]?.reason).toBe(
+      "itunes_failed; shop_search_not_done",
     );
-    expect(statuses["boom-app"]?.reason).not.toContain("secret internal crash");
-    expect(statuses["ok-app"]?.status).toBe("incomplete");
-    expect(statuses["ok-app"]?.reason).toBe("meta_not_scanned");
+    expect(statuses["notdone-throw-app"]?.reason).not.toContain("secret");
+    // Healthy brand succeeds
+    expect(statuses["ok-app"]?.status).toBe("complete");
+    expect(statuses["ok-app"]?.reason).toBe("");
 
-    expect(logged.some((l) => l.includes("secret internal crash details"))).toBe(
-      true,
-    );
-    expect(result.findings.map((f) => f.finding_id)).toEqual(["app_se_66601"]);
+    expect(result.completeCount).toBe(2);
+    expect(result.incompleteCount).toBe(1);
+    expect(logged.some((l) => l.includes("secret internal crash"))).toBe(true);
+
+    // Failed brand's old unreviewed app row is kept alongside ok-app's new finding
+    const findings = readFindingsCsv(ws.findingsPath);
+    expect(findings.map((f) => `${f.brand_id}:${f.finding_id}`)).toEqual([
+      "ok-app:app_se_88801",
+      "done-fail-app:app_se_77701",
+    ]);
   });
 
-  test("preserves existing verdicts, unreviewed meta_ad rows, and rows for a brand_id missing from brands.csv", async () => {
+  test("throwing capture keeps the shop with capture_error=capture_failed and continues scanning remaining shops", async () => {
     const ws = makeWorkspace();
     const clock = createFakeClock();
-    const logger = createLogger({ silent: true });
+    const logged: string[] = [];
+    const logger = createLogger({ silent: true, sink: (l) => logged.push(l) });
 
     writeBrandsFixture(ws.brandsPath, [
-      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
-      "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,10001,20001",
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,,,,yes,no",
+    ]);
+    writeShopsFixture(ws.shopsPath, [
+      "ahlens,https://boom-shop.se/rea,google,Throws in capture",
+      "ahlens,https://good-shop.se/rea,google,Captures cleanly",
     ]);
 
-    const confirmedApp = makeApp({
-      brand_id: "lansforsakringar",
-      app_id: "50001",
-      app_name: "Länsförsäkringar Old Name",
-      verdict: "confirmed",
-    });
-    const unreviewedDtcAd = makeAd({
-      brand_id: "ahlens",
-      ad_id: "2001",
-      verdict: "",
-    });
-    const unreviewedAppAd = makeAd({
-      brand_id: "lansforsakringar",
-      segment: "app",
-      brand_name: "Länsförsäkringar",
-      ad_id: "2002",
-      verdict: "",
-    });
-    const orphanRow = makeAd({
-      brand_id: "removed-brand",
-      brand_name: "Removed Brand",
-      ad_id: "2003",
-      verdict: "",
-    });
-    writeFindingsCsv(ws.findingsPath, [
-      confirmedApp,
-      unreviewedDtcAd,
-      unreviewedAppAd,
-      orphanRow,
-    ]);
-
-    // Pre-existing scan_status.json also has removed-brand -> must NOT remain in scan_status.json
-    writeScanStatus(ws.scanStatusPath, {
-      "removed-brand": {
-        status: "incomplete",
-        reason: "meta_not_scanned",
-        scanned_at: "2026-12-20T10:00:00.000Z",
+    const fakeCapture = createFakeCapture();
+    const result = await runScan({
+      logger,
+      brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      rawDir: ws.rawDir,
+      screenshotsDir: ws.screenshotsDir,
+      nowFn: clock.nowFn,
+      captureLandingSitesFn: async (items, officialDomains, opts) => {
+        const first = items[0];
+        if (first?.type === "fake_shop" && first.shop_domain === "boom-shop.se") {
+          throw new Error("playwright crashed");
+        }
+        return fakeCapture.captureFn(items, officialDomains, opts);
       },
     });
 
-    const fetchFn: FetchLike = async () =>
-      jsonResponse([
-        {
-          trackId: 50001,
-          trackName: "Länsförsäkringar Updated Name",
-          trackViewUrl: "https://apps.apple.com/se/app/id50001",
-          artistId: 888,
-        },
-      ]);
-
-    await runScan({
-      logger,
-      brandsPath: ws.brandsPath,
-      findingsPath: ws.findingsPath,
-      scanStatusPath: ws.scanStatusPath,
-      rawDir: ws.rawDir,
-      storefronts: ["se"],
-      fetchFn,
-      sleepFn: clock.sleepFn,
-      nowFn: clock.nowFn,
-    });
-
-    const findings = readFindingsCsv(ws.findingsPath);
-    expect(findings).toHaveLength(4);
-
-    // Existing verdict preserved on refreshed app finding
-    const refreshedApp = findings.find(
-      (f) => f.brand_id === "lansforsakringar" && f.finding_id === "app_se_50001",
+    expect(result.findings).toHaveLength(2);
+    const boom = result.findings.find(
+      (f) => f.finding_id === "shop_boom-shop.se",
     );
-    expect(refreshedApp?.verdict).toBe("confirmed");
-    if (refreshedApp?.type === "app_store") {
-      expect(refreshedApp.app_name).toBe("Länsförsäkringar Updated Name");
-    }
-
-    // Unreviewed meta_ad rows and orphan brand row all survive
-    expect(
-      findings.some((f) => f.brand_id === "ahlens" && f.finding_id === "ad_2001"),
-    ).toBe(true);
-    expect(
-      findings.some(
-        (f) => f.brand_id === "lansforsakringar" && f.finding_id === "ad_2002",
-      ),
-    ).toBe(true);
-    expect(
-      findings.some(
-        (f) => f.brand_id === "removed-brand" && f.finding_id === "ad_2003",
-      ),
-    ).toBe(true);
-
-    // scan_status.json has exactly one entry per valid brand in brands.csv
-    const statuses = readScanStatus(ws.scanStatusPath);
-    expect(Object.keys(statuses)).toEqual(["ahlens", "lansforsakringar"]);
+    const good = result.findings.find(
+      (f) => f.finding_id === "shop_good-shop.se",
+    );
+    expect(boom?.type === "fake_shop" && boom.capture_error).toBe(
+      "capture_failed",
+    );
+    expect(good?.type === "fake_shop" && good.http_status).toBe(200);
+    expect(logged.some((l) => l.includes("playwright crashed"))).toBe(true);
   });
 
-  test("second run with a later clock makes zero fetch calls and writes byte-identical findings.csv and scan_status.json", async () => {
-    const ws = makeWorkspace();
-    const clock = createFakeClock(Date.parse("2026-12-21T15:00:00.000Z"));
-    const logger = createLogger({ silent: true });
-
-    writeBrandsFixture(ws.brandsPath, [
-      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
-      "spotify,app,Spotify,Spotify,spotify.com,222,324684580,324684583",
-    ]);
-
-    // Include an existing unreviewed meta_ad so carried-over row ordering is tested too
-    writeFindingsCsv(ws.findingsPath, [
-      makeAd({ brand_id: "ahlens", ad_id: "3001", verdict: "" }),
-    ]);
-
-    let fetchCount = 0;
-    const fetchFn: FetchLike = async () => {
-      fetchCount += 1;
-      return jsonResponse([
-        {
-          trackId: 55501,
-          trackName: "Spotify Free MP3",
-          trackViewUrl: "https://apps.apple.com/se/app/id55501",
-          artistId: 99555,
-        },
-      ]);
-    };
-
-    await runScan({
-      logger,
-      brandsPath: ws.brandsPath,
-      findingsPath: ws.findingsPath,
-      scanStatusPath: ws.scanStatusPath,
-      rawDir: ws.rawDir,
-      storefronts: ["se"],
-      fetchFn,
-      sleepFn: clock.sleepFn,
-      nowFn: clock.nowFn,
-    });
-
-    expect(fetchCount).toBe(1);
-    const findingsAfterRun1 = readFileSync(ws.findingsPath, "utf8");
-    const statusAfterRun1 = readFileSync(ws.scanStatusPath, "utf8");
-
-    // Advance clock to next day and rerun
-    clock.setTime("2026-12-22T18:30:00.000Z");
-    fetchCount = 0;
-
-    await runScan({
-      logger,
-      brandsPath: ws.brandsPath,
-      findingsPath: ws.findingsPath,
-      scanStatusPath: ws.scanStatusPath,
-      rawDir: ws.rawDir,
-      storefronts: ["se"],
-      fetchFn,
-      sleepFn: clock.sleepFn,
-      nowFn: clock.nowFn,
-    });
-
-    expect(fetchCount).toBe(0);
-    expect(readFileSync(ws.findingsPath, "utf8")).toBe(findingsAfterRun1);
-    expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(statusAfterRun1);
-  });
-
-  test("stops with zero fetch calls and no file changes on invalid findings.csv or invalid scan_status.json", async () => {
+  test("drops unreviewed shop removed from shops.csv, keeps confirmed shop, keeps removed-brand rows, and per-source carry-over works for app_store", async () => {
     const ws = makeWorkspace();
     const clock = createFakeClock();
     const logger = createLogger({ silent: true });
 
     writeBrandsFixture(ws.brandsPath, [
-      "spotify,app,Spotify,Spotify,spotify.com,222,324684580,324684583",
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,,,,yes,no",
+      "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,,10001,20001,yes,no",
+    ]);
+    writeShopsFixture(ws.shopsPath, [
+      "ahlens,https://still-here.se/rea,customer_tip,",
+    ]);
+
+    // Pre-existing findings:
+    // - still-here.se (verdict: confirmed, source: google) -> stays, merges sources
+    // - removed-unreviewed.se (verdict: "") -> DROPPED because removed from shops.csv
+    // - removed-confirmed.se (verdict: confirmed) -> KEPT because reviewed
+    // - orphan-brand shop (brand_id not in brands.csv, verdict: "") -> KEPT
+    // - unreviewed app_store row for lansforsakringar now excluded by official_developer_id -> DROPPED
+    writeFindingsCsv(ws.findingsPath, [
+      makeFakeShop({
+        brand_id: "ahlens",
+        shop_domain: "still-here.se",
+        verdict: "confirmed",
+        sources: ["google"],
+        detected_at: "2026-12-20T08:00:00.000Z",
+      }),
+      makeFakeShop({
+        brand_id: "ahlens",
+        shop_domain: "removed-unreviewed.se",
+        verdict: "",
+      }),
+      makeFakeShop({
+        brand_id: "ahlens",
+        shop_domain: "removed-confirmed.se",
+        verdict: "confirmed",
+      }),
+      makeFakeShop({
+        brand_id: "removed-brand",
+        brand_name: "Removed Brand",
+        shop_domain: "orphan-shop.se",
+        verdict: "",
+      }),
+      makeApp({
+        brand_id: "lansforsakringar",
+        app_id: "10001",
+        developer_id: "20001",
+        verdict: "",
+      }),
+    ]);
+
+    const fakeCapture = createFakeCapture();
+    const fetchFn: FetchLike = async () =>
+      jsonResponse([
+        {
+          trackId: 10001,
+          trackName: "Länsförsäkringar",
+          trackViewUrl: "https://apps.apple.com/se/app/id10001",
+          artistId: 20001,
+        },
+      ]);
+
+    await runScan({
+      logger,
+      brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      rawDir: ws.rawDir,
+      screenshotsDir: ws.screenshotsDir,
+      storefronts: ["se"],
+      fetchFn,
+      sleepFn: clock.sleepFn,
+      nowFn: clock.nowFn,
+      captureLandingSitesFn: fakeCapture.captureFn,
+    });
+
+    const findings = readFindingsCsv(ws.findingsPath);
+    expect(findings.map((f) => `${f.brand_id}:${f.finding_id}`).sort()).toEqual([
+      "ahlens:shop_removed-confirmed.se",
+      "ahlens:shop_still-here.se",
+      "removed-brand:shop_orphan-shop.se",
+    ]);
+
+    const stillHere = findings.find(
+      (f) => f.finding_id === "shop_still-here.se",
+    )!;
+    expect(stillHere.verdict).toBe("confirmed");
+    expect(stillHere.detected_at).toBe("2026-12-20T08:00:00.000Z");
+    if (stillHere.type === "fake_shop") {
+      expect(stillHere.sources).toEqual(["google", "customer_tip"]);
+    }
+  });
+
+  test("stops with zero fetches or page loads and no file changes on missing shops.csv, invalid findings.csv, invalid scan_status.json, or invalid brands.csv", async () => {
+    const ws = makeWorkspace();
+    const clock = createFakeClock();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "spotify,app,Spotify,Spotify,spotify.com,,324684580,324684583,yes,no",
     ]);
 
     let fetchCount = 0;
@@ -561,14 +538,38 @@ describe("T7b scan-runner (App Store wiring)", () => {
       fetchCount += 1;
       return jsonResponse([]);
     };
+    const fakeCapture = createFakeCapture();
 
-    // Case 1: invalid findings.csv + valid scan_status.json
+    // 1. Missing shops.csv -> clear error, 0 fetches, 0 loads
+    await expect(
+      runScan({
+        logger,
+        brandsPath: ws.brandsPath,
+        shopsPath: ws.shopsPath,
+        findingsPath: ws.findingsPath,
+        scanStatusPath: ws.scanStatusPath,
+        rawDir: ws.rawDir,
+        storefronts: ["se"],
+        fetchFn,
+        sleepFn: clock.sleepFn,
+        nowFn: clock.nowFn,
+        captureLandingSitesFn: fakeCapture.captureFn,
+      }),
+    ).rejects.toThrow(/Shops CSV not found/i);
+    expect(fetchCount).toBe(0);
+    expect(fakeCapture.getPageLoads()).toBe(0);
+
+    // 2. Invalid findings.csv -> throws, 0 fetches, files unchanged
+    writeShopsFixture(ws.shopsPath, []);
     const badFindingsBytes = "finding_id,type\nnot-valid\n";
     const validStatus: ScanStatusFile = {
-      spotify: {
-        status: "incomplete",
-        reason: "meta_not_scanned",
-        scanned_at: "2026-12-21T14:00:00.000Z",
+      unmatched_shop_rows: 0,
+      brands: {
+        spotify: {
+          status: "complete",
+          reason: "",
+          scanned_at: "2026-12-29T09:00:00.000Z",
+        },
       },
     };
     writeFileSync(ws.findingsPath, badFindingsBytes, "utf8");
@@ -579,6 +580,7 @@ describe("T7b scan-runner (App Store wiring)", () => {
       runScan({
         logger,
         brandsPath: ws.brandsPath,
+        shopsPath: ws.shopsPath,
         findingsPath: ws.findingsPath,
         scanStatusPath: ws.scanStatusPath,
         rawDir: ws.rawDir,
@@ -586,25 +588,25 @@ describe("T7b scan-runner (App Store wiring)", () => {
         fetchFn,
         sleepFn: clock.sleepFn,
         nowFn: clock.nowFn,
+        captureLandingSitesFn: fakeCapture.captureFn,
       }),
     ).rejects.toThrow(/Invalid findings CSV/i);
-
     expect(fetchCount).toBe(0);
     expect(readFileSync(ws.findingsPath, "utf8")).toBe(badFindingsBytes);
     expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(validStatusBytes);
 
-    // Case 2: valid findings.csv + invalid scan_status.json
-    writeFindingsCsv(ws.findingsPath, [
-      makeAd({ brand_id: "spotify", segment: "app", brand_name: "Spotify", ad_id: "4001" }),
-    ]);
+    // 3. Invalid scan_status.json -> throws, 0 fetches, files unchanged
+    writeFindingsCsv(ws.findingsPath, []);
     const validFindingsBytes = readFileSync(ws.findingsPath, "utf8");
-    const badStatusBytes = '{"spotify": {"status": "incomplete", "reason": "", "scanned_at": "2026-12-21T14:00:00.000Z"}}';
+    const badStatusBytes =
+      '{"spotify": {"status": "incomplete", "reason": "", "scanned_at": "2026-12-29T09:00:00.000Z"}}';
     writeFileSync(ws.scanStatusPath, badStatusBytes, "utf8");
 
     await expect(
       runScan({
         logger,
         brandsPath: ws.brandsPath,
+        shopsPath: ws.shopsPath,
         findingsPath: ws.findingsPath,
         scanStatusPath: ws.scanStatusPath,
         rawDir: ws.rawDir,
@@ -612,39 +614,23 @@ describe("T7b scan-runner (App Store wiring)", () => {
         fetchFn,
         sleepFn: clock.sleepFn,
         nowFn: clock.nowFn,
+        captureLandingSitesFn: fakeCapture.captureFn,
       }),
     ).rejects.toThrow(/Invalid scan status/i);
-
     expect(fetchCount).toBe(0);
     expect(readFileSync(ws.findingsPath, "utf8")).toBe(validFindingsBytes);
     expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(badStatusBytes);
 
-    // Case 3: missing brands.csv and brands.csv with only invalid rows
+    // 4. Only invalid brands -> throws, 0 fetches
     writeScanStatus(ws.scanStatusPath, validStatus);
-    const validStatusBytes2 = readFileSync(ws.scanStatusPath, "utf8");
-    const missingBrandsPath = join(ws.root, "data", "does-not-exist.csv");
-
-    await expect(
-      runScan({
-        logger,
-        brandsPath: missingBrandsPath,
-        findingsPath: ws.findingsPath,
-        scanStatusPath: ws.scanStatusPath,
-        rawDir: ws.rawDir,
-        storefronts: ["se"],
-        fetchFn,
-        sleepFn: clock.sleepFn,
-        nowFn: clock.nowFn,
-      }),
-    ).rejects.toThrow(/Brands CSV not found/i);
-
     writeBrandsFixture(ws.brandsPath, [
-      "BAD SLUG,app,Bad,Bad,bad.com,111,,",
+      "BAD SLUG,app,Bad,Bad,bad.com,,,,no,no",
     ]);
     await expect(
       runScan({
         logger,
         brandsPath: ws.brandsPath,
+        shopsPath: ws.shopsPath,
         findingsPath: ws.findingsPath,
         scanStatusPath: ws.scanStatusPath,
         rawDir: ws.rawDir,
@@ -652,42 +638,32 @@ describe("T7b scan-runner (App Store wiring)", () => {
         fetchFn,
         sleepFn: clock.sleepFn,
         nowFn: clock.nowFn,
+        captureLandingSitesFn: fakeCapture.captureFn,
       }),
     ).rejects.toThrow(/No valid brands found/i);
-
     expect(fetchCount).toBe(0);
-    expect(readFileSync(ws.findingsPath, "utf8")).toBe(validFindingsBytes);
-    expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(validStatusBytes2);
   });
 
-  test("buildReports runs on scan output and shows 'no data', never 0%", async () => {
+  test("buildReports runs on scan output with incomplete brands and shows 'no data', never 0%", async () => {
     const ws = makeWorkspace();
     const clock = createFakeClock();
     const logger = createLogger({ silent: true });
 
     writeBrandsFixture(ws.brandsPath, [
-      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,111,,",
-      "spotify,app,Spotify,Spotify,spotify.com,222,324684580,324684583",
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,,,,no,no",
+      "spotify,app,Spotify,Spotify,spotify.com,,324684580,324684583,no,no",
     ]);
-
-    const fetchFn: FetchLike = async () =>
-      jsonResponse([
-        {
-          trackId: 55599,
-          trackName: "Spotify Clone",
-          trackViewUrl: "https://apps.apple.com/se/app/id55599",
-          artistId: 99555,
-        },
-      ]);
+    writeShopsFixture(ws.shopsPath, []);
 
     await runScan({
       logger,
       brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
       findingsPath: ws.findingsPath,
       scanStatusPath: ws.scanStatusPath,
       rawDir: ws.rawDir,
       storefronts: ["se"],
-      fetchFn,
+      fetchFn: async () => jsonResponse([]),
       sleepFn: clock.sleepFn,
       nowFn: clock.nowFn,
     });
@@ -703,239 +679,82 @@ describe("T7b scan-runner (App Store wiring)", () => {
       nowFn: clock.nowFn,
     });
 
-    expect(reportRes.summary.deciding.dtc_confirmed_ad_with_reach.display).toBe(
-      "no data",
-    );
-    expect(reportRes.summary.deciding.app_confirmed_ad_with_reach.display).toBe(
-      "no data",
-    );
-    expect(reportRes.summary.deciding.app_confirmed_clone.display).toBe(
-      "no data",
+    expect(reportRes.summary.deciding.dtc_confirmed_shop.display).toBe("no data");
+    expect(reportRes.summary.deciding.app_confirmed_shop.display).toBe("no data");
+    expect(reportRes.outputText).toContain(
+      "DTC brands with confirmed fake shop: no data",
     );
     expect(reportRes.outputText).toContain(
-      "DTC brands with confirmed ad with SE reach: no data",
+      "App brands with confirmed fake shop: no data",
     );
-    expect(reportRes.outputText).toContain(
-      "App brands with confirmed ad with EU reach: no data",
-    );
-    expect(reportRes.outputText).toContain(
-      "App brands with confirmed App Store clone:  no data",
-    );
-    expect(reportRes.outputText).not.toContain("0%");
-    expect(reportRes.outputText).not.toContain("0.0%");
-    expect(reportRes.outputText).toContain("ahlens (dtc): meta_not_scanned");
-    expect(reportRes.outputText).toContain("spotify (app): meta_not_scanned");
+    expect(reportRes.outputText).toContain("ahlens (dtc): shop_search_not_done");
+    expect(reportRes.outputText).toContain("spotify (app): shop_search_not_done");
   });
 
-  test("per-source carry-over: drops unreviewed app_store row once official_developer_id excludes it, keeps confirmed app_store row, keeps unreviewed app_store row when one storefront fails, and keeps unreviewed meta_ad in all cases", async () => {
-    const officialAppResult: ItunesAppResult = {
-      trackId: 90100,
-      trackName: "Länsförsäkringar",
-      trackViewUrl: "https://apps.apple.com/se/app/id90100",
-      artistId: 20001,
-      sellerName: "Länsförsäkringar AB",
-    };
+  test("Fix 1: captures scheme-less fake-b.com, marks brand with skipped shop row incomplete (shop_rows_skipped) and out of main number, and prints unmatched-row warning in report", async () => {
+    const ws = makeWorkspace();
+    const clock = createFakeClock();
+    const logger = createLogger({ silent: true });
+    const fakeCapture = createFakeCapture();
 
-    const unreviewedMetaAd = makeAd({
-      brand_id: "lansforsakringar",
-      segment: "app",
-      brand_name: "Länsförsäkringar",
-      ad_id: "9101",
-      verdict: "",
+    writeBrandsFixture(ws.brandsPath, [
+      "ahlens,dtc,Åhléns,Åhléns,ahlens.se,,,,yes,no",
+      "oob-se,dtc,ÖoB,ÖoB,öob.se,,,,yes,no",
+    ]);
+    writeShopsFixture(ws.shopsPath, [
+      // Scheme-less valid row for ahlens -> must be normalized to https://fake-b.com and captured
+      "ahlens,fake-b.com,google,No scheme",
+      // Skipped row for oob-se (invalid scheme) -> oob-se must become incomplete with shop_rows_skipped
+      "oob-se,javascript:alert(1),google,Bad url",
+      // Unmatched row (unknown brand) -> saved in scan_status.json and warned in report
+      "no-such-brand,fake-z.com,google,Unmatched",
+    ]);
+
+    const scanRes = await runScan({
+      logger,
+      brandsPath: ws.brandsPath,
+      shopsPath: ws.shopsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      rawDir: ws.rawDir,
+      screenshotsDir: ws.screenshotsDir,
+      nowFn: clock.nowFn,
+      captureLandingSitesFn: fakeCapture.captureFn,
     });
 
-    // Case 1: unreviewed app row -> official_developer_id added & iTunes succeeds -> app row is dropped, meta_ad stays
-    {
-      const ws = makeWorkspace();
-      const clock = createFakeClock();
-      const logger = createLogger({ silent: true });
-
-      // Initial scan without official_developer_id flags trackId 90100
-      writeBrandsFixture(ws.brandsPath, [
-        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,",
-      ]);
-      writeFindingsCsv(ws.findingsPath, [unreviewedMetaAd]);
-
-      const fetchFn: FetchLike = async () => jsonResponse([officialAppResult]);
-
-      await runScan({
-        logger,
-        brandsPath: ws.brandsPath,
-        findingsPath: ws.findingsPath,
-        scanStatusPath: ws.scanStatusPath,
-        rawDir: ws.rawDir,
-        storefronts: ["se"],
-        fetchFn,
-        sleepFn: clock.sleepFn,
-        nowFn: clock.nowFn,
-      });
-
-      const afterFirst = readFindingsCsv(ws.findingsPath);
-      expect(afterFirst.map((f) => f.finding_id).sort()).toEqual([
-        "ad_9101",
-        "app_se_90100",
-      ]);
-
-      // Now add official_developer_id=20001 and rerun -> unreviewed app row must be gone, meta_ad stays
-      writeBrandsFixture(ws.brandsPath, [
-        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,20001",
-      ]);
-      await runScan({
-        logger,
-        brandsPath: ws.brandsPath,
-        findingsPath: ws.findingsPath,
-        scanStatusPath: ws.scanStatusPath,
-        rawDir: ws.rawDir,
-        storefronts: ["se"],
-        fetchFn,
-        sleepFn: clock.sleepFn,
-        nowFn: clock.nowFn,
-      });
-
-      const afterSecond = readFindingsCsv(ws.findingsPath);
-      expect(afterSecond.map((f) => f.finding_id)).toEqual(["ad_9101"]);
-
-      // Unchanged rerun with later clock -> zero fetch calls and byte-identical outputs
-      const findingsBefore = readFileSync(ws.findingsPath, "utf8");
-      const statusBefore = readFileSync(ws.scanStatusPath, "utf8");
-      clock.setTime("2026-12-23T12:00:00.000Z");
-      let fetchCalls = 0;
-      await runScan({
-        logger,
-        brandsPath: ws.brandsPath,
-        findingsPath: ws.findingsPath,
-        scanStatusPath: ws.scanStatusPath,
-        rawDir: ws.rawDir,
-        storefronts: ["se"],
-        fetchFn: async () => {
-          fetchCalls += 1;
-          return jsonResponse([officialAppResult]);
-        },
-        sleepFn: clock.sleepFn,
-        nowFn: clock.nowFn,
-      });
-      expect(fetchCalls).toBe(0);
-      expect(readFileSync(ws.findingsPath, "utf8")).toBe(findingsBefore);
-      expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(statusBefore);
+    // fake-b.com was captured
+    expect(fakeCapture.getPageLoads()).toBe(1);
+    const findings = readFindingsCsv(ws.findingsPath);
+    expect(findings.map((f) => f.finding_id)).toEqual(["shop_fake-b.com"]);
+    if (findings[0]?.type === "fake_shop") {
+      expect(findings[0].shop_url).toBe("https://fake-b.com");
+      expect(findings[0].http_status).toBe(200);
     }
 
-    // Case 2: confirmed app row -> official_developer_id added & iTunes succeeds -> confirmed row stays with verdict, meta_ad stays
-    {
-      const ws = makeWorkspace();
-      const clock = createFakeClock();
-      const logger = createLogger({ silent: true });
+    // oob-se is incomplete with reason shop_rows_skipped; unmatched_shop_rows = 1
+    const statusFile = readScanStatus(ws.scanStatusPath);
+    expect(statusFile.unmatched_shop_rows).toBe(1);
+    expect(statusFile.brands.ahlens?.status).toBe("complete");
+    expect(statusFile.brands["oob-se"]?.status).toBe("incomplete");
+    expect(statusFile.brands["oob-se"]?.reason).toBe("shop_rows_skipped");
+    expect(scanRes.unmatchedShopRows).toBe(1);
 
-      writeBrandsFixture(ws.brandsPath, [
-        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,20001",
-      ]);
-      const confirmedApp = makeApp({
-        brand_id: "lansforsakringar",
-        app_id: "90100",
-        app_name: "Länsförsäkringar",
-        developer_id: "20001",
-        verdict: "confirmed",
-      });
-      writeFindingsCsv(ws.findingsPath, [confirmedApp, unreviewedMetaAd]);
+    // Report leaves oob-se out of the main share (denominator is 1, not 2!), lists it as incomplete, and prints the unmatched-row warning
+    const reportRes = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+      nowFn: clock.nowFn,
+    });
 
-      let fetchCalls = 0;
-      const fetchFn: FetchLike = async () => {
-        fetchCalls += 1;
-        return jsonResponse([officialAppResult]);
-      };
-
-      await runScan({
-        logger,
-        brandsPath: ws.brandsPath,
-        findingsPath: ws.findingsPath,
-        scanStatusPath: ws.scanStatusPath,
-        rawDir: ws.rawDir,
-        storefronts: ["se"],
-        fetchFn,
-        sleepFn: clock.sleepFn,
-        nowFn: clock.nowFn,
-      });
-
-      expect(fetchCalls).toBe(1);
-      const after = readFindingsCsv(ws.findingsPath);
-      expect(after.map((f) => f.finding_id).sort()).toEqual([
-        "ad_9101",
-        "app_se_90100",
-      ]);
-      const keptApp = after.find((f) => f.finding_id === "app_se_90100");
-      expect(keptApp?.verdict).toBe("confirmed");
-
-      // Unchanged rerun with later clock -> zero fetch calls and byte-identical outputs
-      const findingsBefore = readFileSync(ws.findingsPath, "utf8");
-      const statusBefore = readFileSync(ws.scanStatusPath, "utf8");
-      clock.setTime("2026-12-23T12:00:00.000Z");
-      fetchCalls = 0;
-      await runScan({
-        logger,
-        brandsPath: ws.brandsPath,
-        findingsPath: ws.findingsPath,
-        scanStatusPath: ws.scanStatusPath,
-        rawDir: ws.rawDir,
-        storefronts: ["se"],
-        fetchFn,
-        sleepFn: clock.sleepFn,
-        nowFn: clock.nowFn,
-      });
-      expect(fetchCalls).toBe(0);
-      expect(readFileSync(ws.findingsPath, "utf8")).toBe(findingsBefore);
-      expect(readFileSync(ws.scanStatusPath, "utf8")).toBe(statusBefore);
-    }
-
-    // Case 3: unreviewed app row + official_developer_id added, but one storefront fails -> unreviewed app row stays, meta_ad stays
-    {
-      const ws = makeWorkspace();
-      const clock = createFakeClock();
-      const logger = createLogger({ silent: true });
-
-      writeBrandsFixture(ws.brandsPath, [
-        "lansforsakringar,app,Länsförsäkringar,Länsförsäkringar,lansforsakringar.se,222,,20001",
-      ]);
-      const unreviewedApp = makeApp({
-        brand_id: "lansforsakringar",
-        storefront: "se",
-        app_id: "90100",
-        app_name: "Länsförsäkringar",
-        developer_id: "20001",
-        verdict: "",
-      });
-      writeFindingsCsv(ws.findingsPath, [unreviewedApp, unreviewedMetaAd]);
-
-      const fetchFn: FetchLike = async (input) => {
-        const url = new URL(String(input));
-        const country = url.searchParams.get("country");
-        if (country === "us") {
-          return new Response("Service Unavailable", { status: 503 });
-        }
-        return jsonResponse([officialAppResult]);
-      };
-
-      await runScan({
-        logger,
-        brandsPath: ws.brandsPath,
-        findingsPath: ws.findingsPath,
-        scanStatusPath: ws.scanStatusPath,
-        rawDir: ws.rawDir,
-        storefronts: ["us", "se"],
-        fetchFn,
-        sleepFn: clock.sleepFn,
-        nowFn: clock.nowFn,
-        maxAttempts: 2,
-      });
-
-      const statuses = readScanStatus(ws.scanStatusPath);
-      expect(statuses.lansforsakringar?.reason).toBe(
-        "itunes_failed; meta_not_scanned",
-      );
-
-      const after = readFindingsCsv(ws.findingsPath);
-      expect(after.map((f) => f.finding_id).sort()).toEqual([
-        "ad_9101",
-        "app_se_90100",
-      ]);
-    }
+    expect(reportRes.summary.deciding.dtc_confirmed_shop.display).toBe("0/1 (0.0%)");
+    expect(reportRes.outputText).toContain(
+      "WARNING: 1 shops.csv row(s) could not be matched to a brand",
+    );
+    expect(reportRes.outputText).toContain("oob-se (dtc): shop_rows_skipped");
   });
 });

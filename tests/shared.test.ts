@@ -12,7 +12,7 @@ import {
 } from "../src/shared/schema.ts";
 
 describe("brands.csv reader", () => {
-  test("parses exact fixture, preserves å/ä/ö, page IDs and segment, warns on empty page/dev IDs, skips duplicates and malformed rows", () => {
+  test("parses exact fixture, preserves å/ä/ö, page IDs, segment, and shop flags, does not warn on empty official_fb_page_ids, warns on missing dev ID, skips duplicates and malformed rows", () => {
     const logged: string[] = [];
     const logger = createLogger({
       silent: true,
@@ -36,6 +36,8 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: ["111222333", "444555666"],
       app_store_id: undefined,
       official_developer_id: undefined,
+      shop_search_done: true,
+      known_fake_warning: false,
     });
 
     // 2. App brand with digits-only string IDs preserved
@@ -48,9 +50,11 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: ["999888777"],
       app_store_id: "423625202",
       official_developer_id: "423625205",
+      shop_search_done: true,
+      known_fake_warning: true,
     });
 
-    // 3. DTC brand with empty official_fb_page_ids is kept with warning
+    // 3. DTC brand with empty official_fb_page_ids is kept WITHOUT warning; blank known_fake_warning = false
     expect(result.brands[2]).toEqual({
       brand_id: "oob-se",
       segment: "dtc",
@@ -60,9 +64,11 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: [],
       app_store_id: undefined,
       official_developer_id: undefined,
+      shop_search_done: false,
+      known_fake_warning: false,
     });
 
-    // 4. App brand with no official_developer_id is kept with warning
+    // 4. App brand with no official_developer_id is kept with warning; blank shop flags = false
     expect(result.brands[3]).toEqual({
       brand_id: "app-no-dev",
       segment: "app",
@@ -72,15 +78,15 @@ describe("brands.csv reader", () => {
       official_fb_page_ids: ["555444333"],
       app_store_id: "123456789",
       official_developer_id: undefined,
+      shop_search_done: false,
+      known_fake_warning: false,
     });
 
-    // Warnings for kept rows
+    // Empty official_fb_page_ids must NOT produce a warning
     expect(
-      logged.some(
-        (l) =>
-          l.includes("empty official_fb_page_ids") && l.includes("oob-se"),
-      ),
-    ).toBe(true);
+      logged.some((l) => l.includes("empty official_fb_page_ids")),
+    ).toBe(false);
+    // Warning for missing official_developer_id still emitted
     expect(
       logged.some(
         (l) =>
@@ -137,7 +143,7 @@ describe("brands.csv reader", () => {
     });
 
     const header = BRANDS_CSV_COLUMNS.join(",");
-    const csv = `\uFEFF${header}\r\nforening,dtc,Föreningen ÅÄÖ,ÅÄÖ,förening.se,12345,,\r\n`;
+    const csv = `\uFEFF${header}\r\nforening,dtc,Föreningen ÅÄÖ,ÅÄÖ,förening.se,12345,,,yes,\r\n`;
     const result = parseBrandsCsvContent(csv, logger, "bom.csv");
 
     expect(result.skipped).toBe(0);
@@ -145,10 +151,12 @@ describe("brands.csv reader", () => {
     expect(result.brands[0]?.brand_name).toBe("Föreningen ÅÄÖ");
     expect(result.brands[0]?.official_domains).toEqual(["förening.se"]);
     expect(result.brands[0]?.official_fb_page_ids).toEqual(["12345"]);
+    expect(result.brands[0]?.shop_search_done).toBe(true);
+    expect(result.brands[0]?.known_fake_warning).toBe(false);
     expect(logged).toHaveLength(0);
   });
 
-  test("skips and logs rows with invalid brand_id slugs", () => {
+  test("skips and logs rows with invalid brand_id slugs or invalid yes/no flags", () => {
     const logged: string[] = [];
     const logger = createLogger({
       silent: true,
@@ -158,25 +166,25 @@ describe("brands.csv reader", () => {
     const header = BRANDS_CSV_COLUMNS.join(",");
     const csv = [
       header,
-      "valid-slug-1,app,Valid Brand,Valid,valid.se,123,100,200",
-      "UpperCase,app,Bad Upper,Bad,bad.se,123,100,200",
-      "double--hyphen,dtc,Bad Double,Bad,bad.se,123,,",
-      "has_underscore,dtc,Bad Underscore,Bad,bad.se,123,,",
-      "-leading-hyphen,dtc,Bad Leading,Bad,bad.se,123,,",
-      "trailing-hyphen-,dtc,Bad Trailing,Bad,bad.se,123,,",
-      "../escape,dtc,Bad Path,Bad,bad.se,123,,",
+      "valid-slug-1,app,Valid Brand,Valid,valid.se,123,100,200,yes,no",
+      "UpperCase,app,Bad Upper,Bad,bad.se,123,100,200,,",
+      "double--hyphen,dtc,Bad Double,Bad,bad.se,123,,,,",
+      "has_underscore,dtc,Bad Underscore,Bad,bad.se,123,,,,",
+      "-leading-hyphen,dtc,Bad Leading,Bad,bad.se,123,,,,",
+      "trailing-hyphen-,dtc,Bad Trailing,Bad,bad.se,123,,,,",
+      "../escape,dtc,Bad Path,Bad,bad.se,123,,,,",
+      "bad-flag,dtc,Bad Flag,Bad,bad.se,,,,maybe,no",
     ].join("\n");
 
     const result = parseBrandsCsvContent(csv, logger, "invalid-slugs.csv");
 
-    expect(result.totalRows).toBe(7);
+    expect(result.totalRows).toBe(8);
     expect(result.brands).toHaveLength(1);
     expect(result.brands[0]?.brand_id).toBe("valid-slug-1");
-    expect(result.skipped).toBe(6);
-    expect(logged).toHaveLength(6);
-    for (const line of logged) {
-      expect(line).toContain("brand_id must be a lowercase slug");
-    }
+    expect(result.skipped).toBe(7);
+    expect(logged).toHaveLength(7);
+    expect(logged.slice(0, 6).every((l) => l.includes("brand_id must be a lowercase slug"))).toBe(true);
+    expect(logged[6]).toContain("shop_search_done");
   });
 });
 
@@ -264,57 +272,46 @@ describe("redacting logger", () => {
 });
 
 describe("InfringementItem & BrandReport schemas", () => {
-  const baseMetaAd: InfringementItem = {
-    finding_id: "ad_1234567890",
-    type: "meta_ad",
+  const baseFakeShop: InfringementItem = {
+    finding_id: "shop_fake-ahlens.se",
+    type: "fake_shop",
     brand_id: "ahlens",
     segment: "dtc",
     brand_name: "Åhléns",
-    flag_reason: "Unrecognized page_id running brand terms",
-    review_url: "https://www.facebook.com/ads/library/?id=1234567890",
-    detected_at: "2026-12-21T14:00:00.000Z",
+    flag_reason: "Found on Google for Åhléns rea",
+    review_url: "https://fake-ahlens.se/deal",
+    detected_at: "2026-12-29T14:00:00.000Z",
     verdict: "confirmed",
-    ad_id: "1234567890",
-    page_id: "9988776655",
-    severity: "high",
-    page_name: "Fake Åhléns Outlet",
-    eu_total_reach: 1200,
-    landing_url_manual: "https://fake-ahlens.se/deal",
-    url_source: "manual",
-    landing_domain: "fake-ahlens.se",
+    shop_url: "https://fake-ahlens.se/deal",
+    shop_domain: "fake-ahlens.se",
+    sources: ["google"],
     rdap_status: "rdap_unsupported",
     nameservers: ["ns1.example.se", "ns2.example.se"],
   };
 
-  test("parses meta_ad and app_store items with exact fields; verdict, segment, page_id survive parsing", () => {
-    const parsedMeta = InfringementItemSchema.parse(baseMetaAd);
-    expect(parsedMeta.type).toBe("meta_ad");
-    if (parsedMeta.type === "meta_ad") {
-      expect(parsedMeta.page_id).toBe("9988776655");
-      expect(parsedMeta.segment).toBe("dtc");
-      expect(parsedMeta.verdict).toBe("confirmed");
-      expect(parsedMeta.se_reach).toBeUndefined();
-      expect(parsedMeta.registrar).toBeUndefined();
-      expect(parsedMeta.domain_age_days).toBeUndefined();
-      expect(parsedMeta.landing_url_manual).toBe("https://fake-ahlens.se/deal");
+  test("parses fake_shop and app_store items with exact fields; verdict and segment survive parsing", () => {
+    const parsedShop = InfringementItemSchema.parse(baseFakeShop);
+    expect(parsedShop.type).toBe("fake_shop");
+    if (parsedShop.type === "fake_shop") {
+      expect(parsedShop.shop_domain).toBe("fake-ahlens.se");
+      expect(parsedShop.segment).toBe("dtc");
+      expect(parsedShop.verdict).toBe("confirmed");
+      expect(parsedShop.sources).toEqual(["google"]);
+      expect(parsedShop.registrar).toBeUndefined();
+      expect(parsedShop.domain_age_days).toBeUndefined();
     }
 
     const parsedRejected = InfringementItemSchema.parse({
-      ...baseMetaAd,
+      ...baseFakeShop,
       verdict: "rejected",
-      landing_url_manual: undefined,
     });
     expect(parsedRejected.verdict).toBe("rejected");
 
     const parsedBlank = InfringementItemSchema.parse({
-      ...baseMetaAd,
+      ...baseFakeShop,
       verdict: "",
-      landing_url_manual: "",
     });
     expect(parsedBlank.verdict).toBe("");
-    if (parsedBlank.type === "meta_ad") {
-      expect(parsedBlank.landing_url_manual).toBeUndefined();
-    }
 
     const parsedApp = InfringementItemSchema.parse({
       finding_id: "app_se_987654321",
@@ -338,25 +335,47 @@ describe("InfringementItem & BrandReport schemas", () => {
     expect(parsedApp.verdict).toBe("confirmed");
   });
 
-  test("rejects website type, extra fields, and Meta snapshot URLs", () => {
+  test("rejects removed meta_ad type, website type, extra fields, and Meta snapshot URLs", () => {
+    const metaAdItem = InfringementItemSchema.safeParse({
+      finding_id: "ad_1234567890",
+      type: "meta_ad",
+      brand_id: "ahlens",
+      segment: "dtc",
+      brand_name: "Åhléns",
+      flag_reason: "old ad",
+      review_url: "https://www.facebook.com/ads/library/?id=1234567890",
+      detected_at: "2026-12-21T14:00:00.000Z",
+      verdict: "",
+      ad_id: "1234567890",
+      page_id: "9988776655",
+      severity: "high",
+    });
+    expect(metaAdItem.success).toBe(false);
+
     const websiteItem = InfringementItemSchema.safeParse({
-      ...baseMetaAd,
+      ...baseFakeShop,
       type: "website",
     });
     expect(websiteItem.success).toBe(false);
 
     const extraFieldItem = InfringementItemSchema.safeParse({
-      ...baseMetaAd,
+      ...baseFakeShop,
       invented_field: "nope",
     });
     expect(extraFieldItem.success).toBe(false);
 
     const snapshotUrlItem = InfringementItemSchema.safeParse({
-      ...baseMetaAd,
+      ...baseFakeShop,
       review_url:
         "https://www.facebook.com/ads/archive/render_ad/?id=1234567890&access_token=abc123",
     });
     expect(snapshotUrlItem.success).toBe(false);
+
+    const tokenInShopUrl = InfringementItemSchema.safeParse({
+      ...baseFakeShop,
+      shop_url: "https://fake-ahlens.se/?access_token=secret123",
+    });
+    expect(tokenInShopUrl.success).toBe(false);
   });
 
   test("BrandReport passes with confirmed findings and valid report_id", () => {
@@ -366,7 +385,7 @@ describe("InfringementItem & BrandReport schemas", () => {
       brand_name: "Åhléns",
       segment: "dtc",
       generated_at: "2026-12-21T14:30:00.000Z",
-      findings: [baseMetaAd],
+      findings: [baseFakeShop],
     });
 
     expect(report.report_id).toBe("ahlens-AbCdEfGhIjKlMnOp");
@@ -381,7 +400,7 @@ describe("InfringementItem & BrandReport schemas", () => {
       brand_name: "Åhléns",
       segment: "dtc",
       generated_at: "2026-12-21T14:30:00.000Z",
-      findings: [{ ...baseMetaAd, verdict: "rejected" }],
+      findings: [{ ...baseFakeShop, verdict: "rejected" }],
     });
     expect(withRejected.success).toBe(false);
 
@@ -391,7 +410,7 @@ describe("InfringementItem & BrandReport schemas", () => {
       brand_name: "Åhléns",
       segment: "dtc",
       generated_at: "2026-12-21T14:30:00.000Z",
-      findings: [{ ...baseMetaAd, verdict: "" }],
+      findings: [{ ...baseFakeShop, verdict: "" }],
     });
     expect(withBlank.success).toBe(false);
 
@@ -411,42 +430,39 @@ describe("InfringementItem & BrandReport schemas", () => {
       brand_name: "Åhléns",
       segment: "dtc",
       generated_at: "2026-12-21T14:30:00.000Z",
-      findings: [{ ...baseMetaAd, brand_id: "other-brand" }],
+      findings: [{ ...baseFakeShop, brand_id: "other-brand" }],
     });
     expect(withWrongBrand.success).toBe(false);
   });
 
   test("BrandReport fails on short or malformed report_id", () => {
-    // Only 15 random chars after hyphen (needs >= 16)
     const shortSuffix = BrandReportSchema.safeParse({
       report_id: "ahlens-123456789012345",
       brand_id: "ahlens",
       brand_name: "Åhléns",
       segment: "dtc",
       generated_at: "2026-12-21T14:30:00.000Z",
-      findings: [baseMetaAd],
+      findings: [baseFakeShop],
     });
     expect(shortSuffix.success).toBe(false);
 
-    // Multi-hyphen brand_id with short suffix after brand_id-
     const multiHyphenShort = BrandReportSchema.safeParse({
       report_id: "oob-se-short12345",
       brand_id: "oob-se",
       brand_name: "ÖoB",
       segment: "dtc",
       generated_at: "2026-12-21T14:30:00.000Z",
-      findings: [{ ...baseMetaAd, brand_id: "oob-se" }],
+      findings: [{ ...baseFakeShop, brand_id: "oob-se" }],
     });
     expect(multiHyphenShort.success).toBe(false);
 
-    // Non-URL-safe characters in suffix
     const nonUrlSafe = BrandReportSchema.safeParse({
       report_id: "ahlens-123456789012345!",
       brand_id: "ahlens",
       brand_name: "Åhléns",
       segment: "dtc",
       generated_at: "2026-12-21T14:30:00.000Z",
-      findings: [baseMetaAd],
+      findings: [baseFakeShop],
     });
     expect(nonUrlSafe.success).toBe(false);
   });

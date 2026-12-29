@@ -6,7 +6,7 @@ We get fake online shops taken down for the brands they copy.
 
 ## Status
 
-We are testing takedowns by hand. The code was built around an earlier, ad-based plan and is being corrected to match the spec. New scanner features wait for the test result.
+We are testing takedowns by hand. The scanner now follows the shop-first spec, and new features wait for the manual test.
 
 ## Docs
 

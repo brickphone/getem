@@ -1,6 +1,11 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  captureLandingSites,
+  createSiteCaptureSession,
+  type CaptureOptions,
+} from "./capture.ts";
+import {
   mergeAndWriteFindingsCsv,
   readFindingsCsv,
 } from "./findings-csv.ts";
@@ -20,14 +25,22 @@ import {
 } from "./scan-status.ts";
 import { readBrandsCsv } from "./shared/brands.ts";
 import type { Logger } from "./shared/logger.ts";
-import type { InfringementItem, Storefront } from "./shared/schema.ts";
+import {
+  InfringementItemSchema,
+  type FakeShopInfringementItem,
+  type InfringementItem,
+  type Storefront,
+} from "./shared/schema.ts";
+import { readShopsCsv } from "./shops.ts";
 
 export interface RunScanOptions {
   logger: Logger;
   brandsPath?: string;
+  shopsPath?: string;
   findingsPath?: string;
   scanStatusPath?: string;
   rawDir?: string;
+  screenshotsDir?: string;
   storefronts?: readonly Storefront[];
   rateLimiter?: ItunesRateLimiter;
   fetchFn?: FetchLike;
@@ -40,13 +53,21 @@ export interface RunScanOptions {
   timeoutMs?: number;
   maxAttempts?: number;
   searchItunesFn?: typeof searchItunesForBrand;
+  captureLandingSitesFn?: typeof captureLandingSites;
+  captureOptions?: Omit<
+    CaptureOptions,
+    "logger" | "rawDir" | "screenshotsDir" | "nowFn" | "session"
+  >;
 }
 
 export interface RunScanResult {
   brandsScanned: number;
+  completeCount: number;
   incompleteCount: number;
   findingCount: number;
   skippedBrands: number;
+  skippedShops: number;
+  unmatchedShopRows: number;
   findings: InfringementItem[];
   scanStatuses: ScanStatusFile;
   findingsPath: string;
@@ -60,20 +81,32 @@ function findingKey(item: InfringementItem): string {
 
 export function formatScanOutput(summary: {
   brandsScanned: number;
+  completeCount: number;
   incompleteCount: number;
   findingCount: number;
   skippedBrands: number;
+  skippedShops: number;
+  unmatchedShopRows: number;
 }): string {
   const lines = [
     "Scan finished:",
-    `  Brands scanned:       ${summary.brandsScanned}`,
-    `  Incomplete brands:    ${summary.incompleteCount}`,
+    `  Brands scanned:       ${summary.brandsScanned} (${summary.completeCount} complete, ${summary.incompleteCount} incomplete)`,
     `  Findings:             ${summary.findingCount}`,
     `  Skipped brands rows:  ${summary.skippedBrands}`,
+    `  Skipped shops rows:   ${summary.skippedShops}`,
   ];
   if (summary.skippedBrands > 0) {
     lines.push(
       `WARNING: ${summary.skippedBrands} brands.csv row(s) skipped as invalid, not included in scan`,
+    );
+  }
+  if (summary.unmatchedShopRows > 0) {
+    lines.push(
+      `WARNING: ${summary.unmatchedShopRows} shops.csv row(s) could not be matched to a brand`,
+    );
+  } else if (summary.skippedShops > 0) {
+    lines.push(
+      `WARNING: ${summary.skippedShops} shops.csv row(s) skipped as invalid, affected brand(s) marked incomplete`,
     );
   }
   return lines.join("\n");
@@ -83,9 +116,11 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
   const {
     logger,
     brandsPath = join("data", "brands.csv"),
+    shopsPath = join("data", "shops.csv"),
     findingsPath = join("data", "output", "findings.csv"),
     scanStatusPath = join("data", "output", "scan_status.json"),
     rawDir = join("data", "raw"),
+    screenshotsDir = "screenshots",
     storefronts,
     rateLimiter = createItunesRateLimiter(),
     fetchFn,
@@ -98,9 +133,11 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
     timeoutMs,
     maxAttempts,
     searchItunesFn = searchItunesForBrand,
+    captureLandingSitesFn = captureLandingSites,
+    captureOptions,
   } = options;
 
-  // 1. Validate all existing input/output files BEFORE any API call or write
+  // 1. Validate all input/existing files BEFORE any network call, capture, or write
   if (!existsSync(brandsPath)) {
     throw new Error(`Brands CSV not found: ${brandsPath}`);
   }
@@ -112,14 +149,33 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
     );
   }
 
+  if (!existsSync(shopsPath)) {
+    throw new Error(`Shops CSV not found: ${shopsPath}`);
+  }
+
+  const {
+    findings: shopInputs,
+    skipped: skippedShops,
+    skippedByBrand,
+    unmatchedSkipped: unmatchedShopRows,
+  } = readShopsCsv(shopsPath, brands, logger, { nowFn });
+
   const existingFindings: InfringementItem[] = existsSync(findingsPath)
     ? readFindingsCsv(findingsPath)
     : [];
-  const existingStatuses: ScanStatusFile = existsSync(scanStatusPath)
+  const existingStatusFile: ScanStatusFile = existsSync(scanStatusPath)
     ? readScanStatus(scanStatusPath)
-    : {};
+    : { unmatched_shop_rows: 0, brands: {} };
 
-  // 2. Run brands one at a time through searchItunesForBrand
+  // 2. Capture shops and run App Store search one brand at a time
+  const shopsByBrand = new Map<string, FakeShopInfringementItem[]>();
+  for (const shop of shopInputs) {
+    const list = shopsByBrand.get(shop.brand_id);
+    if (list) list.push(shop);
+    else shopsByBrand.set(shop.brand_id, [shop]);
+  }
+
+  const captureSession = createSiteCaptureSession();
   const itunesOptions: ItunesSearchOptions = {
     logger,
     rawDir,
@@ -137,10 +193,46 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
   };
 
   const freshFindings: InfringementItem[] = [];
-  const nextStatuses: ScanStatusFile = {};
+  const nextBrandStatuses: ScanStatusFile["brands"] = {};
   const itunesFailedBrands = new Set<string>();
 
   for (const brand of brands) {
+    const brandShops = shopsByBrand.get(brand.brand_id) ?? [];
+    for (const shop of brandShops) {
+      try {
+        const captured = await captureLandingSitesFn(
+          [shop],
+          brand.official_domains,
+          {
+            logger,
+            rawDir,
+            screenshotsDir,
+            nowFn,
+            session: captureSession,
+            ...captureOptions,
+          },
+        );
+        if (captured.length > 0) {
+          freshFindings.push(...captured);
+        } else {
+          freshFindings.push(shop);
+        }
+      } catch (err) {
+        logger.error("Unexpected error while capturing shop", {
+          brand_id: brand.brand_id,
+          finding_id: shop.finding_id,
+          shop_url: shop.shop_url,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        freshFindings.push(
+          InfringementItemSchema.parse({
+            ...shop,
+            capture_error: "capture_failed",
+          }),
+        );
+      }
+    }
+
     let itunesFailed = false;
     try {
       const itunesResult = await searchItunesFn(brand, itunesOptions);
@@ -150,7 +242,7 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
       }
     } catch (err) {
       itunesFailed = true;
-      logger.error("Unexpected error while scanning brand", {
+      logger.error("Unexpected error while scanning App Store for brand", {
         brand_id: brand.brand_id,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -160,29 +252,32 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
       itunesFailedBrands.add(brand.brand_id);
     }
 
-    const status = "incomplete" as const;
-    const reason = itunesFailed
-      ? "itunes_failed; meta_not_scanned"
-      : "meta_not_scanned";
+    const hasSkippedShopRows = (skippedByBrand[brand.brand_id] ?? 0) > 0;
+    const status =
+      brand.shop_search_done && !hasSkippedShopRows ? "complete" : "incomplete";
+    const reasonParts: string[] = [];
+    if (itunesFailed) reasonParts.push("itunes_failed");
+    if (!brand.shop_search_done) reasonParts.push("shop_search_not_done");
+    if (hasSkippedShopRows) reasonParts.push("shop_rows_skipped");
+    const reason = reasonParts.join("; ");
 
-    const prevStatus = existingStatuses[brand.brand_id];
+    const prevStatus = existingStatusFile.brands[brand.brand_id];
     const scannedAt =
       prevStatus && prevStatus.status === status && prevStatus.reason === reason
         ? prevStatus.scanned_at
         : new Date(nowFn()).toISOString();
 
-    nextStatuses[brand.brand_id] = {
+    nextBrandStatuses[brand.brand_id] = {
       status,
       reason,
       scanned_at: scannedAt,
     };
   }
 
-  // 3. Carry over existing rows per source when not found again:
+  // 3. Carry over existing rows not found again:
   //    - unknown brand_id (not in current brands.csv): always carry over
-  //    - meta_ad: always carry over (Meta is not scanned yet)
   //    - app_store: carry over only if iTunes failed or threw for that brand
-  //    Reviewed rows and manual data are always preserved by mergeFindings.
+  //    - fake_shop: unreviewed rows removed from shops.csv are dropped; reviewed rows survive via mergeFindings
   const currentBrandIds = new Set(brands.map((b) => b.brand_id));
   const freshKeys = new Set(freshFindings.map(findingKey));
   const incomingFindings: InfringementItem[] = [...freshFindings];
@@ -196,38 +291,47 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
       continue;
     }
 
-    if (prev.type === "meta_ad") {
-      incomingFindings.push(prev);
-    } else if (prev.type === "app_store" && itunesFailedBrands.has(prev.brand_id)) {
+    if (prev.type === "app_store" && itunesFailedBrands.has(prev.brand_id)) {
       incomingFindings.push(prev);
     }
   }
 
   // 4. Write findings.csv first, then scan_status.json
+  const nextStatusFile: ScanStatusFile = {
+    unmatched_shop_rows: unmatchedShopRows,
+    brands: nextBrandStatuses,
+  };
   const mergedFindings = mergeAndWriteFindingsCsv(
     findingsPath,
     incomingFindings,
   );
-  writeScanStatus(scanStatusPath, nextStatuses);
+  writeScanStatus(scanStatusPath, nextStatusFile);
 
-  const incompleteCount = Object.values(nextStatuses).filter(
-    (entry) => entry.status === "incomplete",
+  const completeCount = Object.values(nextBrandStatuses).filter(
+    (entry) => entry.status === "complete",
   ).length;
+  const incompleteCount = brands.length - completeCount;
 
   const outputText = formatScanOutput({
     brandsScanned: brands.length,
+    completeCount,
     incompleteCount,
     findingCount: mergedFindings.length,
     skippedBrands,
+    skippedShops,
+    unmatchedShopRows,
   });
 
   return {
     brandsScanned: brands.length,
+    completeCount,
     incompleteCount,
     findingCount: mergedFindings.length,
     skippedBrands,
+    skippedShops,
+    unmatchedShopRows,
     findings: mergedFindings,
-    scanStatuses: nextStatuses,
+    scanStatuses: nextStatusFile,
     findingsPath,
     scanStatusPath,
     outputText,

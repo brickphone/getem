@@ -1,18 +1,19 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { chromium, type Browser } from "playwright";
-import { isOfficialDomain } from "./flagging.ts";
+import { isOfficialDomain } from "./domain-match.ts";
 import { lookupDomainData, type DomainLookupOptions } from "./rdap.ts";
 import type { Logger } from "./shared/logger.ts";
 import {
-  DomainSchema,
   InfringementItemSchema,
   type InfringementItem,
 } from "./shared/schema.ts";
 import {
+  canonicalSiteKey,
   classifyCaptureError,
+  detectPaymentHints,
   detectPlatformHints,
+  extractCaseDomain,
   hostFromUrl,
   isMetaHost,
   isPublicHostname,
@@ -26,7 +27,9 @@ import {
 export {
   canonicalSiteKey,
   classifyCaptureError,
+  detectPaymentHints,
   detectPlatformHints,
+  extractCaseDomain,
   isManualOnlyHost,
   isMetaHost,
   isPublicHostname,
@@ -34,7 +37,7 @@ export {
   pickCaptureError,
   resolveTargetUrl,
   type CaptureErrorCode,
-  type MetaAdItem,
+  type FakeShopItem,
   type TargetUrlResolution,
 } from "./site-rules.ts";
 
@@ -49,6 +52,7 @@ export interface CachedSiteCapture {
   final_url?: string;
   http_status?: number;
   platform_hints?: string[];
+  payment_hints?: string[];
   landing_screenshot_path?: string;
   capture_error?: CaptureErrorCode;
 }
@@ -284,12 +288,14 @@ async function loadSiteOnce(
       return metaError();
     }
 
-    const platformHints = detectPlatformHints({
+    const hintSignals = {
       html,
       headers: mainHeaders,
       urls: observedUrls,
       finalUrl,
-    });
+    };
+    const platformHints = detectPlatformHints(hintSignals);
+    const paymentHints = detectPaymentHints(hintSignals);
 
     let screenshotSaved = false;
     mkdirSync(dirname(screenshotPath), { recursive: true });
@@ -329,6 +335,7 @@ async function loadSiteOnce(
       ...(safeFinalUrl && safeFinalUrl !== "about:blank" ? { final_url: safeFinalUrl } : {}),
       ...(mainHttpStatus !== undefined ? { http_status: mainHttpStatus } : {}),
       ...(platformHints.length > 0 ? { platform_hints: platformHints } : {}),
+      ...(paymentHints.length > 0 ? { payment_hints: paymentHints } : {}),
       ...(screenshotSaved ? { landing_screenshot_path: screenshotPath } : {}),
       ...(captureError ? { capture_error: captureError } : {}),
     };
@@ -380,7 +387,7 @@ export async function captureLandingSites(
 
   try {
     for (const item of items) {
-      if (item.type !== "meta_ad" || (item.severity !== "high" && item.severity !== "medium")) {
+      if (item.type !== "fake_shop") {
         enriched.push(item);
         continue;
       }
@@ -420,8 +427,25 @@ export async function captureLandingSites(
       }
 
       const rowErrorCodes: CaptureErrorCode[] = [];
-      if (capture.final_url && isOfficialDomain(hostFromUrl(capture.final_url), officialDomains)) {
-        rowErrorCodes.push("redirect_to_official");
+      if (capture.final_url) {
+        const finalHost = hostFromUrl(capture.final_url);
+        if (isOfficialDomain(finalHost, officialDomains)) {
+          rowErrorCodes.push("redirect_to_official");
+        }
+        const origCase = extractCaseDomain(targetUrl);
+        const finalCase = extractCaseDomain(capture.final_url);
+        const redirectedDomain =
+          origCase && finalCase
+            ? finalCase !== origCase
+            : finalHost !== "" && canonicalSiteKey(finalHost) !== siteKey;
+        if (redirectedDomain) {
+          logger.warn("Shop redirected to another domain; keeping original case", {
+            finding_id: item.finding_id,
+            shop_domain: item.shop_domain,
+            requested_url: targetUrl,
+            final_url: capture.final_url,
+          });
+        }
       }
       if (
         capture.landing_screenshot_path &&
@@ -432,18 +456,13 @@ export async function captureLandingSites(
       if (capture.capture_error) rowErrorCodes.push(capture.capture_error);
       const effectiveError = pickCaptureError(rowErrorCodes);
 
-      const validLandingDomain =
-        isIP(siteKey) === 0 && DomainSchema.safeParse(siteKey).success
-          ? siteKey
-          : item.landing_domain;
-
       enriched.push(
         InfringementItemSchema.parse({
           ...item,
-          ...(validLandingDomain ? { landing_domain: validLandingDomain } : {}),
           ...(capture.final_url ? { final_url: capture.final_url } : {}),
           ...(capture.http_status !== undefined ? { http_status: capture.http_status } : {}),
           ...(capture.platform_hints && capture.platform_hints.length > 0 ? { platform_hints: capture.platform_hints } : {}),
+          ...(capture.payment_hints && capture.payment_hints.length > 0 ? { payment_hints: capture.payment_hints } : {}),
           ...(capture.landing_screenshot_path ? { landing_screenshot_path: capture.landing_screenshot_path } : {}),
           ...(effectiveError ? { capture_error: effectiveError } : {}),
           ...(domainData.registrar ? { registrar: domainData.registrar } : {}),
