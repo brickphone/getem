@@ -78,7 +78,8 @@ screenshots/, logs/    evidence and logs (gitignored)
 ## Git and reporting
 
 - Make one commit per accepted task or fix, with a message that says what changed.
-- Never push, merge or rewrite published history without Mattis's instruction.
+- Work on a branch, never directly on `main`. Agents may push their own task branch once `bun test` and `bun x tsc --noEmit` pass.
+- Never push `main`, force-push, merge or rewrite published history without Mattis's instruction. Mattis or the reviewer reviews every branch before it is merged.
 - Before each commit, check that no secrets, raw data, CSV output or screenshots are staged.
 - If a PR is requested, branch from current `main`. Keep the description to 15 lines: what and why, changes, how to test, and risks.
 - Stop and report after each task: what changed, test results, and anything unverified, skipped or failing. Never present an assumption as verified.
