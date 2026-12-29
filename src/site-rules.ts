@@ -2,8 +2,8 @@ import { isIP } from "node:net";
 import { domainToASCII } from "node:url";
 import { parse as parseTld } from "tldts";
 import { isOfficialDomain } from "./domain-match.ts";
-import { SHARED_HOSTS } from "./rdap.ts";
 import { AsciiDomainSchema, type InfringementItem } from "./shared/schema.ts";
+import { getSharedHostSuffix } from "./shared/shared-hosts.ts";
 
 export type FakeShopItem = Extract<InfringementItem, { type: "fake_shop" }>;
 
@@ -152,26 +152,22 @@ export function extractCaseDomain(rawUrl: string): string | null {
     return null;
   }
 
-  for (const shared of SHARED_HOSTS) {
-    if (asciiHost === shared) {
+  const sharedSuffix = getSharedHostSuffix(asciiHost);
+  if (sharedSuffix !== null) {
+    if (asciiHost === sharedSuffix) {
       return null;
     }
-    if (asciiHost.endsWith(`.${shared}`)) {
-      const prefix = asciiHost.slice(0, -(shared.length + 1));
-      const labels = prefix.split(".").filter((l) => l.length > 0);
-      if (labels.length === 0) return null;
-      const shopLabel = labels[labels.length - 1]!;
-      if (shopLabel === "www") return null;
-      const candidate = `${shopLabel}.${shared}`;
-      return AsciiDomainSchema.safeParse(candidate).success ? candidate : null;
-    }
+    const prefix = asciiHost.slice(0, -(sharedSuffix.length + 1));
+    const labels = prefix.split(".").filter((l) => l.length > 0);
+    if (labels.length === 0) return null;
+    const shopLabel = labels[labels.length - 1]!;
+    if (shopLabel === "www") return null;
+    const candidate = `${shopLabel}.${sharedSuffix}`;
+    return AsciiDomainSchema.safeParse(candidate).success ? candidate : null;
   }
 
   const tld = parseTld(asciiHost, { allowPrivateDomains: true });
   if (tld.isIp || !tld.domain) {
-    return null;
-  }
-  if (tld.isPrivate && tld.domainWithoutSuffix === "www") {
     return null;
   }
 

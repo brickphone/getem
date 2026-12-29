@@ -4,27 +4,14 @@ import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import type { Logger } from "./shared/logger.ts";
 import type { RdapStatus } from "./shared/schema.ts";
+import { SHARED_HOSTS, isSharedHost } from "./shared/shared-hosts.ts";
+
+export { SHARED_HOSTS, isSharedHost };
 
 export const RDAP_BASE_URL = "https://rdap.org/domain/";
 export const RDAP_MIN_INTERVAL_MS = 1000;
 export const RDAP_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 5;
-
-export const SHARED_HOSTS = [
-  "myshopify.com",
-  "myshoplazza.com",
-  "mybigcommerce.com",
-  "myshopline.com",
-  "onshopbase.com",
-  "bigcartel.com",
-  "wixsite.com",
-  "webflow.io",
-  "vercel.app",
-  "netlify.app",
-  "pages.dev",
-  "github.io",
-  "blogspot.com",
-] as const;
 
 export interface RdapRateLimiter {
   lastRequestStartedAt?: number;
@@ -105,14 +92,6 @@ function defaultSleep(ms: number): Promise<void> {
 
 function normalizeHostname(domain: string): string {
   return domain.trim().toLowerCase().replace(/\.$/, "");
-}
-
-export function isSharedHost(domain: string): boolean {
-  const normalized = normalizeHostname(domain);
-  if (!normalized) return false;
-  return SHARED_HOSTS.some(
-    (shared) => normalized === shared || normalized.endsWith(`.${shared}`),
-  );
 }
 
 export function computeDomainAgeDays(
