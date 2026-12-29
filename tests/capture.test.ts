@@ -8,6 +8,7 @@ import {
   captureLandingSites,
   classifyCaptureError,
   createSiteCaptureSession,
+  detectPaymentHints,
   detectPlatformHints,
   isManualOnlyHost,
   isMetaHost,
@@ -15,6 +16,7 @@ import {
   normalizeUrlForCompare,
   pickCaptureError,
   resolveTargetUrl,
+  type FakeShopItem,
   type MetaAdItem,
 } from "../src/capture.ts";
 import { createLogger } from "../src/shared/logger.ts";
@@ -50,6 +52,26 @@ function makeMetaAd(overrides: Partial<MetaAdItem> = {}): MetaAdItem {
     ad_id: "1001",
     page_id: "999000",
     severity: "high",
+    ...overrides,
+  };
+}
+
+function makeFakeShop(overrides: Partial<FakeShopItem> = {}): FakeShopItem {
+  const shopDomain = overrides.shop_domain ?? "fake-ahlens.example";
+  const shopUrl = overrides.shop_url ?? `${baseUrl}/normal`;
+  return {
+    finding_id: `shop_${shopDomain}`,
+    type: "fake_shop",
+    brand_id: "ahlens",
+    segment: "dtc",
+    brand_name: "Åhléns",
+    flag_reason: "source:google",
+    review_url: shopUrl,
+    detected_at: "2026-12-29T10:00:00.000Z",
+    verdict: "",
+    shop_url: shopUrl,
+    shop_domain: shopDomain,
+    sources: ["google"],
     ...overrides,
   };
 }
@@ -278,11 +300,19 @@ describe("T5 URL selection, error codes & pure helpers", () => {
 
     expect(
       detectPlatformHints({
-        html: '<script src="https://cdn.shoplazza.com/a.js"></script><div class="woocommerce"></div>',
+        html: '<script src="https://cdn.shoplazza.com/a.js"></script><div class="woocommerce" data-stripe="pk"></div>',
         headers: {},
         urls: [],
       }),
     ).toEqual(["Shoplazza", "WooCommerce"]);
+
+    expect(
+      detectPaymentHints({
+        html: '<script src="https://js.stripe.com/v3/"></script><div class="klarna-placement"></div><script src="https://www.paypal.com/sdk/js"></script>',
+        headers: {},
+        urls: [],
+      }),
+    ).toEqual(["Stripe", "Klarna", "PayPal"]);
   });
 
   test("bit.ly, play.google.com, apps.apple.com, official domains and Meta hosts cause zero loads with needs_manual_url", async () => {
@@ -342,7 +372,7 @@ describe("T5 Playwright site capture (local pages & reruns)", () => {
         expect(first.ad_screenshot_path).toBeUndefined();
         expect(existsSync(first.landing_screenshot_path!)).toBe(true);
         expect(statSync(first.landing_screenshot_path!).size).toBeGreaterThan(0);
-        expect(first.platform_hints).toEqual(["Shopify", "Stripe", "Klarna", "PayPal"]);
+        expect(first.platform_hints).toEqual(["Shopify"]);
       }
       expect(hitCounts.get("/normal")).toBe(1);
 
@@ -868,6 +898,113 @@ describe("T5 Playwright site capture (local pages & reruns)", () => {
       expect(result.http_status).toBe(200);
       expect(result.capture_error).toBeUndefined();
       expect(existsSync(result.landing_screenshot_path!)).toBe(true);
+    }
+  });
+
+  test("T10b: captures Google-sourced fake_shop with split platform/payment hints, loads once across two brands, logs cross-domain redirect without new case, and caches failed loads", async () => {
+    // 1. Capture Google-sourced fake_shop, split hints, share one load across two brands, zero loads on rerun
+    {
+      const { rawDir, screenshotsDir } = makeTempDirs();
+      const logger = createLogger({ silent: true });
+      const session = createSiteCaptureSession();
+
+      const shopA = makeFakeShop({
+        brand_id: "ahlens",
+        brand_name: "Åhléns",
+        shop_url: `${baseUrl}/normal`,
+        shop_domain: "fake-shared.example",
+      });
+      const shopB = makeFakeShop({
+        brand_id: "oob-se",
+        brand_name: "ÖoB",
+        shop_url: `${baseUrl}/normal`,
+        shop_domain: "fake-shared.example",
+      });
+
+      const [resA] = await captureLandingSites([shopA], ["ahlens.se"], {
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, browser, session,
+      });
+      const [resB] = await captureLandingSites([shopB], ["öob.se"], {
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, browser, session,
+      });
+
+      expect(hitCounts.get("/normal")).toBe(1);
+      expect(resA?.type).toBe("fake_shop");
+      if (resA?.type === "fake_shop") {
+        expect(resA.http_status).toBe(200);
+        expect(resA.final_url).toBe(`${baseUrl}/normal`);
+        expect(resA.platform_hints).toEqual(["Shopify"]);
+        expect(resA.payment_hints).toEqual(["Stripe", "Klarna", "PayPal"]);
+        expect(resA.capture_error).toBeUndefined();
+        expect(existsSync(resA.landing_screenshot_path!)).toBe(true);
+      }
+      expect(resB?.type).toBe("fake_shop");
+      if (resB?.type === "fake_shop") {
+        expect(resB.platform_hints).toEqual(["Shopify"]);
+        expect(resB.payment_hints).toEqual(["Stripe", "Klarna", "PayPal"]);
+      }
+
+      // Rerun from disk cache -> zero loads, identical output
+      const [rerunA] = await captureLandingSites([shopA], ["ahlens.se"], {
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, browser,
+      });
+      expect(hitCounts.get("/normal")).toBe(1);
+      expect(rerunA).toEqual(resA);
+    }
+
+    // 2. Cross-domain redirect keeps original case, saves final_url, logs warning, does not create a new case
+    {
+      const { rawDir, screenshotsDir } = makeTempDirs();
+      const logged: string[] = [];
+      const logger = createLogger({ silent: true, sink: (l) => logged.push(l) });
+
+      const shop = makeFakeShop({
+        shop_url: `${baseUrl}/redirect-official`,
+        shop_domain: "redirect-origin.example",
+      });
+      const results = await captureLandingSites([shop], ["ahlens.se"], {
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, browser,
+      });
+
+      expect(results).toHaveLength(1);
+      const r = results[0]!;
+      expect(r.type).toBe("fake_shop");
+      if (r.type === "fake_shop") {
+        expect(r.finding_id).toBe("shop_redirect-origin.example");
+        expect(r.shop_domain).toBe("redirect-origin.example");
+        expect(r.shop_url).toBe(`${baseUrl}/redirect-official`);
+        expect(r.final_url).toBe(`${localhostUrl}/normal`);
+      }
+      expect(logged.some((l) => l.includes("redirected to another domain"))).toBe(true);
+    }
+
+    // 3. Failed load keeps fake_shop finding with capture_error (never "down"/"removed") and rerun makes zero loads
+    {
+      const tempServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+      const closedPort = tempServer.port;
+      await tempServer.stop(true);
+
+      const { rawDir, screenshotsDir } = makeTempDirs();
+      const logger = createLogger({ silent: true });
+      const shop = makeFakeShop({
+        shop_url: `http://127.0.0.1:${closedPort}/dead`,
+        shop_domain: "dead-shop.example",
+      });
+
+      const [first] = await captureLandingSites([shop], ["ahlens.se"], {
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 3000, browser,
+      });
+      expect(first?.type).toBe("fake_shop");
+      if (first?.type === "fake_shop") {
+        expect(first.finding_id).toBe("shop_dead-shop.example");
+        expect(first.capture_error).toBe("connection_failed");
+        expect(first.landing_screenshot_path).toBeUndefined();
+      }
+
+      const [rerun] = await captureLandingSites([shop], ["ahlens.se"], {
+        logger, rawDir, screenshotsDir, allowPrivateHosts: true, timeoutMs: 3000, browser,
+      });
+      expect(rerun).toEqual(first);
     }
   });
 });

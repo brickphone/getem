@@ -6,6 +6,7 @@ import { SHARED_HOSTS } from "./rdap.ts";
 import { AsciiDomainSchema, type InfringementItem } from "./shared/schema.ts";
 
 export type MetaAdItem = Extract<InfringementItem, { type: "meta_ad" }>;
+export type FakeShopItem = Extract<InfringementItem, { type: "fake_shop" }>;
 
 export type CaptureErrorCode =
   | "no_landing_url"
@@ -65,6 +66,13 @@ const PLATFORM_RULES: ReadonlyArray<{
     name: "WooCommerce",
     needles: ["woocommerce", "wc-ajax", "wp-content/plugins/woocommerce"],
   },
+];
+
+const PAYMENT_RULES: ReadonlyArray<{
+  name: string;
+  needles: readonly string[];
+  headers?: readonly string[];
+}> = [
   {
     name: "Stripe",
     needles: ["js.stripe.com", "checkout.stripe.com", "stripe.com/v3", "data-stripe"],
@@ -258,14 +266,16 @@ export function pickCaptureError(
 }
 
 export function resolveTargetUrl(
-  item: MetaAdItem,
+  item: FakeShopItem | MetaAdItem,
   officialDomains: readonly string[],
   allowPrivateHosts = false,
 ): TargetUrlResolution {
   const candidate =
-    item.landing_url_manual?.trim() ||
-    item.landing_url?.trim() ||
-    (item.landing_domain?.trim() ? `https://${item.landing_domain.trim()}/` : "");
+    item.type === "fake_shop"
+      ? item.shop_url.trim()
+      : item.landing_url_manual?.trim() ||
+        item.landing_url?.trim() ||
+        (item.landing_domain?.trim() ? `https://${item.landing_domain.trim()}/` : "");
 
   if (!candidate) return { ok: false, capture_error: "no_landing_url" };
 
@@ -301,12 +311,21 @@ export function resolveTargetUrl(
   };
 }
 
-export function detectPlatformHints(signals: {
+interface HintSignals {
   html: string;
   headers: Record<string, string>;
   urls: readonly string[];
   finalUrl?: string;
-}): string[] {
+}
+
+function matchHintRules(
+  signals: HintSignals,
+  rules: ReadonlyArray<{
+    name: string;
+    needles: readonly string[];
+    headers?: readonly string[];
+  }>,
+): string[] {
   const haystack = [
     signals.html,
     signals.finalUrl ?? "",
@@ -316,9 +335,19 @@ export function detectPlatformHints(signals: {
     .join("\n")
     .toLowerCase();
 
-  return PLATFORM_RULES.filter(
-    (rule) =>
-      rule.needles.some((needle) => haystack.includes(needle)) ||
-      (rule.headers?.some((h) => h in signals.headers) ?? false),
-  ).map((rule) => rule.name);
+  return rules
+    .filter(
+      (rule) =>
+        rule.needles.some((needle) => haystack.includes(needle)) ||
+        (rule.headers?.some((h) => h in signals.headers) ?? false),
+    )
+    .map((rule) => rule.name);
+}
+
+export function detectPlatformHints(signals: HintSignals): string[] {
+  return matchHintRules(signals, PLATFORM_RULES);
+}
+
+export function detectPaymentHints(signals: HintSignals): string[] {
+  return matchHintRules(signals, PAYMENT_RULES);
 }
