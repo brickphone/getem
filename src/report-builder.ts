@@ -218,6 +218,11 @@ export function formatReportOutput(
   lines.push(
     `  App brands with confirmed App Store clone: ${summary.app_store.confirmed_clone.display}`,
   );
+  if (summary.app_store.unreviewed_findings > 0) {
+    lines.push(
+      `    ${summary.app_store.unreviewed_findings} App Store finding(s) still unreviewed`,
+    );
+  }
   lines.push(
     `  App Store search failures:                 ${summary.app_store.failed_searches}`,
   );

@@ -56,6 +56,7 @@ export interface ScanSummary {
   uncounted_incomplete_with_confirmed_shop: number;
   app_store: {
     confirmed_clone: ShareMetric;
+    unreviewed_findings: number;
     failed_searches: number;
   };
 }
@@ -144,6 +145,7 @@ export function summarizeScan(
   const findingsByBrand = new Map<string, InfringementItem[]>();
   const confirmedShopDomains = new Set<string>();
   let unreviewedShopCount = 0;
+  let unreviewedAppCount = 0;
 
   for (const item of findings) {
     if (item.type === "fake_shop") {
@@ -152,6 +154,8 @@ export function summarizeScan(
       } else if (item.verdict === "confirmed") {
         confirmedShopDomains.add(item.shop_domain);
       }
+    } else if (item.type === "app_store" && item.verdict === "") {
+      unreviewedAppCount += 1;
     }
     const list = findingsByBrand.get(item.brand_id);
     if (list) {
@@ -287,6 +291,7 @@ export function summarizeScan(
         appWithConfirmedClone,
         appScannedWithSuccess,
       ),
+      unreviewed_findings: unreviewedAppCount,
       failed_searches: appStoreFailures,
     },
   };

@@ -220,6 +220,7 @@ describe("T10d pure shop-first scan summary", () => {
         share: 1,
         display: "1/1 (100.0%)",
       },
+      unreviewed_findings: 0,
       failed_searches: 1,
     });
 
@@ -233,7 +234,7 @@ describe("T10d pure shop-first scan summary", () => {
     expect(csv).toContain("known-warn-dtc,dtc,Warn Brand,complete,,yes,1,0,1,0,0,0,0\n");
   });
 
-  test("marks summary PROVISIONAL when any fake_shop is unreviewed", () => {
+  test("marks summary PROVISIONAL when any fake_shop is unreviewed, but NOT for unreviewed app_store findings", () => {
     const withUnreviewedShop = summarizeScan(
       [dtcA],
       [makeShop({ verdict: "" })],
@@ -241,6 +242,14 @@ describe("T10d pure shop-first scan summary", () => {
     );
     expect(withUnreviewedShop.provisional).toBe(true);
     expect(withUnreviewedShop.provisional_unreviewed_count).toBe(1);
+
+    const withUnreviewedAppOnly = summarizeScan(
+      [appA],
+      [makeApp({ verdict: "" })],
+      { spotify: { status: "complete", reason: "" } },
+    );
+    expect(withUnreviewedAppOnly.provisional).toBe(false);
+    expect(withUnreviewedAppOnly.app_store.unreviewed_findings).toBe(1);
   });
 
   test('brand with no explicit status is incomplete ("not_scanned") and returns "no data" (never 0%) when no eligible complete brands exist', () => {

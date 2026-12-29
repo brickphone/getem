@@ -552,4 +552,58 @@ describe("T10d report-builder (shop-first)", () => {
     ).toThrow(/Invalid scan status/i);
     expect(existsSync(ws.summaryCsvPath)).toBe(false);
   });
+
+  test("Fix 4: prints unreviewed App Store findings directly under the App Store clone line without making main shop number PROVISIONAL, and omits when 0", () => {
+    const ws = makeWorkspace();
+    const logger = createLogger({ silent: true });
+
+    writeBrandsFixture(ws.brandsPath, [
+      "spotify,app,Spotify,Spotify,spotify.com,,324684580,324684583,yes,no",
+    ]);
+    writeScanStatus(ws.scanStatusPath, {
+      unmatched_shop_rows: 0,
+      brands: {
+        spotify: { status: "complete", reason: "", scanned_at: "2026-12-29T10:00:00.000Z" },
+      },
+    });
+
+    // 1 unreviewed App Store finding, 0 unreviewed shops -> prints line directly under clone line, NOT PROVISIONAL
+    writeFindingsCsv(ws.findingsPath, [
+      makeApp({ brand_id: "spotify", app_id: "501", verdict: "" }),
+    ]);
+
+    const resOne = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+    });
+
+    expect(resOne.summary.provisional).toBe(false);
+    expect(resOne.outputText).not.toContain("PROVISIONAL");
+    expect(resOne.outputText).toContain(
+      "  App brands with confirmed App Store clone: 0/1 (0.0%)\n    1 App Store finding(s) still unreviewed",
+    );
+
+    // 0 unreviewed App Store findings -> omits line
+    writeFindingsCsv(ws.findingsPath, [
+      makeApp({ brand_id: "spotify", app_id: "501", verdict: "confirmed" }),
+    ]);
+
+    const resZero = buildReports({
+      logger,
+      brandsPath: ws.brandsPath,
+      findingsPath: ws.findingsPath,
+      scanStatusPath: ws.scanStatusPath,
+      reportsDir: ws.reportsDir,
+      summaryCsvPath: ws.summaryCsvPath,
+      baseDir: ws.root,
+    });
+
+    expect(resZero.summary.app_store.unreviewed_findings).toBe(0);
+    expect(resZero.outputText).not.toContain("App Store finding(s) still unreviewed");
+  });
 });
