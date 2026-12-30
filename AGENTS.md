@@ -4,7 +4,7 @@ Durable rules for anyone, human or AI, working in this repo. No task status, che
 
 ## Goal
 
-We get fake online shops taken down for the brands they copy. The case is one fake shop, identified by its domain. A Meta ad is only one possible clue that leads to a shop, and removing ads is not our service. The code is a throwaway CLI scanner that produces CSVs and evidence for manual review. Prefer the simplest code that answers the question correctly.
+We find fake online shops that copy real brands and get them taken down. The user enters a store's URL and the finder returns candidates to review. The case is one fake shop, identified by its domain. A Meta ad is only one possible clue that leads to a shop, and removing ads is not our service. The code is a throwaway CLI scanner that produces CSVs and evidence for manual review. Prefer the simplest code that answers the question correctly.
 
 Read `docs/spec.md` for the spec and `docs/tasks.md` for what is open, paused or superseded before you start. Older code built around ads does not override the spec.
 
@@ -22,7 +22,7 @@ Read `docs/spec.md` for the spec and `docs/tasks.md` for what is open, paused or
 - Meta snapshot and paging URLs contain the token. Strip it before caching, and never output snapshot URLs. Use `https://www.facebook.com/ads/library/?id=<AD_ID>` for manual review.
 - Never load a Meta page with Playwright or any other automation. Use the official API only.
 - Suspected fake sites get one normal page load per hostname: no retries, clicks, forms, carts, logins, crawling or downloads.
-- No proxies, and no APK/IPA downloads.
+- No proxies, no APK/IPA downloads, and no bypassing logins, CAPTCHAs or blocks.
 - Never email, report or file anything with a third party. Mattis files by hand, and never files a copyright or trademark report without the brand's signed authorization.
 - All logging goes through `src/shared/logger.ts`, which redacts secrets.
 
@@ -33,7 +33,7 @@ Read `docs/spec.md` for the spec and `docs/tasks.md` for what is open, paused or
 - If ad reach is shown for Sweden, use `se_reach`, never `eu_total_reach`. `se_reach` is a count of accounts, not a percentage.
 - Unknown is not zero. Leave missing values blank, and mark failed or incomplete brands as incomplete, never as "no fakes".
 - A caption showing an official domain never proves that an ad is official, because captions can be spoofed.
-- Reports contain only findings Mattis has marked `confirmed`. Code never sets a verdict.
+- Reports contain only findings Mattis has marked `confirmed`. Code never sets a verdict. Until then, a shop is a candidate, never "fake".
 - Verdicts are matched on `brand_id` plus `finding_id`, and reruns never overwrite them.
 - Report IDs are a slug plus at least 16 cryptographically random URL-safe characters.
 - Keep IDs as strings. Preserve å/ä/ö in all input and output.

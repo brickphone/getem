@@ -1,27 +1,36 @@
 # Tasks
 
-On 2026-12-29 Mattis approved correcting the existing ad-based code (T10). New features still wait for his go after the manual takedown test.
+The missing piece is the finder: today's scanner cannot find shops by itself.
 
-## Now: manual takedown test
+## Now
 
-Done by Mattis, following [takedown-test.md](takedown-test.md).
+- [x] Finder trial: test each search method on four brands
+- [x] Checkpoint 1: name matching, `.se`/`.nu` lists, copied text and shops on the same server approved; certificate records and keyword search dropped
+- [x] Checkpoint 1C: combined test run on four brands
+- [ ] **Checkpoint 1D:** image search test, see [checkpoint-1d.md](checkpoint-1d.md). Our Place and Bee Cups photos are still missing
+- [ ] Mattis approves the method list for the finder
+- [ ] Write the finder task from the chosen methods
+- [ ] **Checkpoint 2:** Mattis reviews the full results for one brand
+- [ ] Manual takedown test with confirmed shops: see [takedown-test.md](takedown-test.md)
 
-- [ ] Find 10 fake shops by hand
-- [ ] Email the brands and offer free removal
-- [ ] Get signed authorization
-- [ ] File the reports
-- [ ] Check each shop again 14 days after it goes down
-- [ ] Decide: go or stop
+No finder code before the method list is approved. The web app is on hold until the scanner works.
 
-## Now: T10, correct the ad-based code
+## Existing code
 
-Follow the approved sections of the [scanner spec](shop-first-spec-draft.md).
+| Decision | Code | Note |
+| --- | --- | --- |
+| Keep | `capture.ts`, `rdap.ts`, `site-rules.ts`, `shared/shared-hosts.ts`, `shared/csv.ts`, `shared/logger.ts`, `domain-match.ts` | Screenshots, domain details and safety rules |
+| Keep, not extended | `itunes.ts` | App Store clones |
+| Change | `shared/schema.ts`, `findings-csv.ts` | Add `unsure`, the type, the methods that found the shop and its rank |
+| Change | `shops.ts` | Take candidates from the finder as well as `data/shops.csv` |
+| Change | `scan-runner.ts`, `scan.ts` | Start from one store URL, and make the App Store search optional |
+| Change | `summary.ts`, `report-builder.ts` | Count confirmed shops first, then the share of brands |
+| Change | `shared/brands.ts` | Add known resellers, and fill in the brand from the store URL |
+| Drop | Nothing more | The ad-based code was removed in T10 |
 
-- [x] T10a: `fake_shop` findings, case domains and `data/shops.csv`
-- [x] T10b: capture accepts shop URLs
-- [x] T10c: scan runner reads shops, and brand status no longer depends on Meta
-- [x] T10d: summary and reports count shops
-- [x] T10e: remove the ad-based code
+## Done
+
+- T10: corrected the ad-based code so that a shop is the case
 
 ## Paused
 
@@ -36,7 +45,6 @@ Follow the approved sections of the [scanner spec](shop-first-spec-draft.md).
 | --- | --- |
 | Hosting company lookup | Section 4 of the scanner spec |
 | `.se` registrar lookup | Section 5 of the scanner spec |
-| Automated shop search | Not specified |
 
 ## Superseded
 

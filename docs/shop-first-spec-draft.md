@@ -1,5 +1,7 @@
 # Shop-first scanner
 
+This describes the scanner that checks shops it is given. Finding shops is a separate task: see [tasks.md](tasks.md).
+
 | Section | Status |
 | --- | --- |
 | 1, 2, 3 and 6 | **Approved 2026-12-29** as T10, a correction of existing code |
