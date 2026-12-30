@@ -29,6 +29,7 @@ Steps 3 and 4 stay manual for now.
 | Copycat | Uses the brand's photos, videos or text under another name |
 | Impersonator | Pretends to be the brand |
 | Counterfeit | Sells products carrying the brand's name or logo without permission |
+| Hacked site | A real company's website with shop pages hidden on it. Counted separately, because the owner is a victim too |
 | Not a case | A similar product with its own photos and name, or a genuine reseller |
 
 ## Protecting resellers
